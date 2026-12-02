@@ -91,7 +91,8 @@ A direct inbound request runs these steps in order, and the first deny is final:
 - The response policy runs on direct answers, A2A event streams (each event), answers from `a2a-proxy://` and from
   MCP targets that only speak the Legacy SSE transport, answers sent back over Fabric, and the answer a
   `fabric://` target gets back (`src/proxy/handler/response_policy.rs`). On a `2026-07-28` MCP answer it checks
-  only the complete result.
+  only the complete result. It never runs on an MCP answer to a session revision that the upstream streams as
+  `text/event-stream`, except `tools/list`.
 
 ## The package names
 
@@ -653,7 +654,7 @@ entry must be enabled and must parse.
 | Undefined `allow` | deny |
 | Outbound or Transit Point policy set, not compiled, or evaluation errors | 403 problem+json, `detail` `Request blocked by surface policy`; the cause is only in the log and the audit record. A deny by the Transit Point's own policy with a `deny_reason` ends the `detail` with `: <deny_reason>`, so keep request data out of it |
 | Response policy denies, errors or has no engine | 403 `{"error":"Response blocked","code":"response_policy_denied"}`; for a `2024-11-05` request to `proxy://`, HTTP 200 `-32000` with the policy's reason, or `Response blocked by policy` when it errors or gives none |
-| A `2024-11-05` MCP request whose upstream answers `text/event-stream` (not `tools/list`) | response policy never runs |
+| An MCP request on a session revision whose upstream answers `text/event-stream` (not `tools/list`) | response policy never runs ([protocols.md](protocols.md)) |
 | `fabric://` send, no compiled engine | allowed ([KI-11](known-issues.md)) |
 | Fabric receive, surface OPA on, no compiled engine or an evaluation error | 403 `Agent trust policy denied the request`, or HTTP 200 `-32001` `Tool '<t>' is not allowed by policy` on `tools/call`, with no reason |
 | Gating condition with the wrong package | counts as false, so a deny gate stops denying |

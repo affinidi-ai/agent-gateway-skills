@@ -3,7 +3,7 @@
 # Serial: the recipe turns audit on with policy_decision selected.
 E2E_SERIAL=1
 
-# make_surface PROTOCOL UPSTREAM NAME PREFIX_VAR: creates a surface and sets <PREFIX_VAR>_SURFACE_ID.
+# make_surface PROTOCOL UPSTREAM NAME: creates and opens a surface, and prints its ID.
 make_surface() {
     local routing="$E2E_CASE_DIR/routing.json" listen prefix name
     fab agent-gateway runtime show surface-routing -o json > "$routing"
@@ -13,9 +13,12 @@ make_surface() {
     name=$(unique "$3")
     fab agent-gateway surfaces create --name "$name" --protocol "$1" --listen-address "$listen" --route "$prefix/$name" \
         --target-endpoint "$2" -o json > "$E2E_CASE_DIR/setup-$1.json"
-    # A new Access Point is closed; open it so the recipe's anonymous calls reach the policy.
+    # A new Access Point is closed; open it so the recipe's anonymous calls reach the policy. This runs inside
+    # $(...), where set -e is off, so check the answer: a surface that did not open fails here, not with 503s later.
     fab agent-gateway surfaces update "$(jq -r .surface_id "$E2E_CASE_DIR/setup-$1.json")" \
-        --set access_point.public=true -o json > /dev/null
+        --set access_point.public=true -o json > "$E2E_CASE_DIR/setup-open-$1.json" || true
+    jq -e '.access_point_status == "ready"' "$E2E_CASE_DIR/setup-open-$1.json" > /dev/null \
+        || fail "setup could not open the $1 surface" "$E2E_CASE_DIR/setup-open-$1.json"
     jq -r .surface_id "$E2E_CASE_DIR/setup-$1.json"
 }
 
@@ -24,8 +27,8 @@ setup() {
     start_target mcp
     start_target a2a
     export MCP_SURFACE_ID A2A_SURFACE_ID CAPTURE_POLICY_ID
-    MCP_SURFACE_ID=$(make_surface mcp "$MCP_URL/mcp" opa-input-mcp)
-    A2A_SURFACE_ID=$(make_surface a2a "$A2A_URL" opa-input-a2a)
+    MCP_SURFACE_ID=$(make_surface mcp "$MCP_URL/mcp" opa-input-mcp) || exit 1
+    A2A_SURFACE_ID=$(make_surface a2a "$A2A_URL" opa-input-a2a) || exit 1
     CAPTURE_POLICY_ID=$(unique input-capture)
 }
 
@@ -44,7 +47,8 @@ verify() {
 
 cleanup() {
     local id
-    for id in "${MCP_SURFACE_ID:-}" "${A2A_SURFACE_ID:-}"; do
+    # The IDs come from the create answers, so a surface that setup could not open is removed as well.
+    for id in $(jq -r '.surface_id // empty' "$E2E_CASE_DIR"/setup-mcp.json "$E2E_CASE_DIR"/setup-a2a.json 2>/dev/null); do
         if [ -n "$id" ] && fab agent-gateway surfaces get "$id" -o json > /dev/null 2>&1; then
             fab agent-gateway surfaces delete "$id"
         fi

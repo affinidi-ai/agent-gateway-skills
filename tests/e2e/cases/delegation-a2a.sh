@@ -2,8 +2,8 @@
 # The A2A half of "Recipe: per-user delegation, MCP and A2A" (skills/affinidi-agent-gateway/references/credentials.md).
 # Needs the same rig as delegation-mcp: E2E_LOOPBACK_TARGETS listing idp, for a gateway configured for
 # testing to accept that exact loopback authorization and token endpoint, and E2E_PUBLIC_GATEWAY_URL, an
-# https origin not on loopback that reaches the gateway with a certificate curl trusts, because the consent
-# start page's __Host- cookie works only over https.
+# https origin that reaches the gateway with a certificate curl trusts, because the __Host-
+# cookie the consent start POST sets works only over https.
 # setup() starts an A2A upstream and the test IdP, creates a caller API key, the provider (then its
 # callback_url from the returned callback_path) and two A2A surfaces that authenticate callers with that key.
 # The recipe binds the provider to the first surface with required_for "all" and walks the consent flow.
@@ -24,7 +24,7 @@ setup() {
         || e2e_refuse "E2E_LOOPBACK_TARGETS must list idp for a gateway configured for testing to accept its exact loopback endpoints"
     case "${E2E_PUBLIC_GATEWAY_URL:-}" in
         https://*) ;;
-        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be the https origin, not on loopback, that reaches this gateway with a trusted certificate" ;;
+        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be an https origin that reaches this gateway with a certificate curl trusts" ;;
     esac
     start_target a2a A2A_URL
     start_target idp IDP_URL --lan
@@ -47,11 +47,12 @@ setup() {
         token_endpoint: $t, client_id_secret_ref: ($slug + "-client-id"),
         client_secret_secret_ref: ($slug + "-client-secret"), default_scopes: ["read"]}' > setup-provider-doc.json
     fab agent-gateway credential-providers create --file setup-provider-doc.json -o json > setup-provider.json
+    # Set before the update, so cleanup still deletes the provider when the update fails.
+    PROVIDER_UUID=$(jq -r '.id // empty' setup-provider.json)
     jq --arg base "${E2E_PUBLIC_GATEWAY_URL%/}" '{callback_url: ($base + .callback_path)}' setup-provider.json \
         > setup-callback-doc.json
-    fab agent-gateway credential-providers update "$(jq -r .id setup-provider.json)" --file setup-callback-doc.json \
+    fab agent-gateway credential-providers update "$PROVIDER_UUID" --file setup-callback-doc.json \
         -o json > /dev/null
-    PROVIDER_UUID=$(jq -r .id setup-provider.json)
     name1=$(unique deleg-a2a)
     a2a_surface "$name1" "$listen" "$prefix/$name1" '[]' > setup-surface-doc.json
     fab agent-gateway surfaces create --file setup-surface-doc.json -o json > setup-surface.json

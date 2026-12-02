@@ -17,7 +17,10 @@
 #   E2E_LOOPBACK_TARGETS  KIND:PORT[,KIND:PORT...]: `start_target KIND --lan` binds 127.0.0.1 on
 #                     the next PORT listed for KIND instead of the LAN address, for a gateway that
 #                     accepts those loopback URLs (see CONTRIBUTING.md, "A gateway to run against")
-#   E2E_KEEP=1        keep the work directory, under .e2e-work/, for debugging (redacted)
+#   E2E_PUBLIC_GATEWAY_URL  https origin that reaches the gateway, such as its https listener; the delegation
+#                     cases need it for the consent cookie (same section)
+#   E2E_MEDIATOR_ID   mediator record the g2g-mediator-pause case pairs through (same section)
+#   E2E_KEEP=1       keep the work directory, under .e2e-work/, for debugging (redacted)
 #   PYTHON            Python 3 interpreter (default: python3)
 #
 # Each run gets a sandbox: HOME and XDG_CONFIG_HOME inside a fresh work directory, one saved

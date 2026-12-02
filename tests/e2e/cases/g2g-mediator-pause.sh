@@ -10,7 +10,9 @@
 # The acceptor's half needs a second gateway and is not in the case.
 
 setup() {
-    MEDIATOR_ID="${E2E_MEDIATOR_ID:?set E2E_MEDIATOR_ID to a mediator record on the gateway under test}"
+    [ -n "${E2E_MEDIATOR_ID:-}" ] \
+        || e2e_refuse "E2E_MEDIATOR_ID must name a mediator record on the gateway under test"
+    MEDIATOR_ID=$E2E_MEDIATOR_ID
     SELF_ID=$(fab agent-gateway connections list -o json | jq -r '.[] | select(.gateway_type == "self") | .id')
     [ -n "$SELF_ID" ] || fail "setup: the gateway has no self record"
     SECRET=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')

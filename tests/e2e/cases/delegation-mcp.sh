@@ -6,8 +6,8 @@
 # - E2E_LOOPBACK_TARGETS lists idp, for a gateway configured for testing to accept that exact loopback
 #   authorization and token endpoint: the provider check refuses an http authorization endpoint and a
 #   loopback address otherwise.
-# - E2E_PUBLIC_GATEWAY_URL is an https origin, on a host name that is not loopback, that reaches the same
-#   gateway with a certificate curl trusts. It becomes the provider's callback_url. The consent start page
+# - E2E_PUBLIC_GATEWAY_URL is an https origin that reaches the same
+#   gateway with a certificate curl trusts. It becomes the provider's callback_url. The consent start POST
 #   sets a __Host- cookie, which curl keeps only over https, and the callback refuses a sign-in without it.
 # setup() starts an MCP upstream and the test IdP, creates a caller API key and a surface that authenticates
 # with it. The recipe creates the provider, sets its callback_url, binds it to one tool, walks the consent
@@ -47,7 +47,7 @@ setup() {
         || e2e_refuse "E2E_LOOPBACK_TARGETS must list idp for a gateway configured for testing to accept its exact loopback endpoints"
     case "${E2E_PUBLIC_GATEWAY_URL:-}" in
         https://*) ;;
-        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be the https origin, not on loopback, that reaches this gateway with a trusted certificate" ;;
+        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be an https origin that reaches this gateway with a certificate curl trusts" ;;
     esac
     start_target mcp MCP_URL
     start_target idp IDP_URL --lan
@@ -90,7 +90,7 @@ verify() {
     local route
     route=$(jq -r .oauth_callback_route routing.json)
     expect_block 1 '"callback_path"'
-    "$PYTHON" - provider.json "$route" <<'PY' || fail "callback_path is not <oauth_callback_route>/<id>, or callback_url is not the public URL plus it" provider.json
+    "$PYTHON" - provider-callback.json "$route" <<'PY' || fail "callback_path is not <oauth_callback_route>/<id>, or callback_url is not the public URL plus it" provider-callback.json
 import json, os, sys
 doc = json.load(open(sys.argv[1]))
 path = sys.argv[2] + "/" + doc["id"]
@@ -110,7 +110,7 @@ PY
     pass "the consent-required body carries no debug identity fields"
 
     target_requests IDP_URL > idp-requests.json
-    "$PYTHON" - idp-requests.json provider.json <<'PY' || fail "the IdP did not get redirect_uri equal to callback_url"
+    "$PYTHON" - idp-requests.json provider-callback.json <<'PY' || fail "the IdP did not get redirect_uri equal to callback_url"
 import json, sys, urllib.parse as u
 reqs = json.load(open(sys.argv[1]))
 want = json.load(open(sys.argv[2]))["callback_url"]
@@ -140,7 +140,8 @@ PY
     fi
     pass "the consent-required 401 has no WWW-Authenticate header"
 
-    # A link whose start POST comes without the page's Origin is refused with the fixed page.
+    # A start POST with another origin's Origin and a valid state is refused with 403 and the fixed page.
+    # The page is the same for a bad or reused state (400), so the status and a real state are required.
     local code
     code=$(call_status consent-forged.json)
     [ "$code" = 401 ] || fail "consent was not asked again (HTTP $code)" consent-forged.json
@@ -153,9 +154,11 @@ PY
         sed -n 's/.*name="state" value="\([^"]*\)".*/\1/p' forged-start.html \
             | jq -Rr '"data = \"state=" + @uri + "\""' >> forged.curl
     )
-    curl -sS -K forged.curl -H 'Origin: https://attacker.example.com' > forged.html || true
-    grep -q 'Authorization Failed' forged.html || fail "a start POST from another origin was not refused" forged.html
-    pass "a start POST from another origin is refused with the fixed Authorization Failed page"
+    grep -q '^data = "state=[^"]' forged.curl || fail "the start page held no state to send" forged-start.html
+    code=$(curl -sS -K forged.curl -H 'Origin: https://attacker.example.com' -o forged.html -w '%{http_code}') || true
+    [ "$code" = 403 ] || fail "a start POST from another origin answered HTTP $code, not 403" forged.html
+    grep -q 'Authorization Failed' forged.html || fail "the cross-origin refusal is not the Authorization Failed page" forged.html
+    pass "a start POST from another origin is refused with 403 and the fixed Authorization Failed page"
 
     # KI-18: the CLI help says (sha256:...), but the direct-path hash has no prefix.
     code=$(call_status consent-again.json)
@@ -176,10 +179,12 @@ cleanup() {
     if [ -n "${SURFACE_ID:-}" ] && fab agent-gateway surfaces get "$SURFACE_ID" > /dev/null 2>&1; then
         fab agent-gateway surfaces delete "$SURFACE_ID" > /dev/null
     fi
-    if [ -f provider.json ] && fab agent-gateway credential-providers get "$(jq -r .id provider.json)" > /dev/null 2>&1; then
-        fab agent-gateway credential-providers delete "$(jq -r .id provider.json)" > /dev/null
+    # provider.json holds the create's answer; the callback update writes provider-callback.json.
+    local provider_uuid s
+    provider_uuid=$(jq -r '.id // empty' provider.json 2>/dev/null || true)
+    if [ -n "$provider_uuid" ] && fab agent-gateway credential-providers get "$provider_uuid" > /dev/null 2>&1; then
+        fab agent-gateway credential-providers delete "$provider_uuid" > /dev/null
     fi
-    local s
     for s in "${CALLER_SECRET_ID:-}" "${PROVIDER_SLUG:+$PROVIDER_SLUG-client-id}" \
         "${PROVIDER_SLUG:+$PROVIDER_SLUG-client-secret}"; do
         if [ -n "$s" ] && fab agent-gateway secrets get "$s" > /dev/null 2>&1; then

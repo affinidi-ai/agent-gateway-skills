@@ -39,10 +39,12 @@ credential with 401 before any policy. Until it has a caller authentication meth
 `mcp_http.authorization`), the save answers with a `Warning` header `This Access Point is not ready for external
 access. …` and every request, discovery reads included, gets 503 `This Access Point is not available.` (a JSON-RPC
 `-32603` error on MCP). Every surface response carries a read-only `access_point_status`: `ready`, or `not_ready`
-while that holds. `access_point.public: true` opens the surface to callers without credentials, and a failed
-credential then goes on to policy as `input.source_auth.method == "failed"`. A surface stored without `public`
-(older, or edited by hand) keeps serving callers without credentials, but refuses a failed credential with 401 when
-it has caller authentication (`AccessPointStatus` and `apply_public_access` in `src/config/agent_surface.rs`,
+while that holds. A surface that takes a DID from an API Key Provider key it may not use gets the same 503 while
+`access_point_status` stays `ready`; a single `surfaces get` or save then shows `serving_status` `not_serving` and
+the key under `api_key_references` ([When it fails](#when-it-fails)). `access_point.public: true` opens the
+surface to callers without credentials, and a failed credential then goes on to policy as
+`input.source_auth.method == "failed"`. A surface stored without `public` (older, or edited by hand) keeps serving
+callers without credentials, but refuses a failed credential with 401 when it has caller authentication (`AccessPointStatus` and `apply_public_access` in `src/config/agent_surface.rs`,
 `access_point_unavailable` in `src/source_auth/errors.rs`).
 
 The save runs many validators. It refuses with 400:
@@ -192,8 +194,9 @@ identity extension: [protocols.md](protocols.md). **Undo.** **Confirm with the u
 
 **If it fails.** 404 `No surface is served at <path>`: [Why a saved surface is not
 serving](#why-a-saved-surface-is-not-serving). 503 `This Access Point is not available.`: the surface is still
-closed with no caller authentication. 400 `… is not served by any surface prefix`: put the route under a prefix
-from the routing view. 422 `Request protocol … does not match access point protocol`: an MCP body
+closed with no caller authentication, or, with `access_point_status` `ready`, takes a DID from an API Key Provider
+key it may not use ([When it fails](#when-it-fails)). 400 `… is not served by any surface prefix`: put the route
+under a prefix from the routing view. 422 `Request protocol … does not match access point protocol`: an MCP body
 on an A2A surface or the reverse. 502: the gateway cannot reach `UPSTREAM_URL`; 403
 `Request blocked by egress policy`: its host does not resolve from the gateway. Next: [identity.md](identity.md), [credentials.md](credentials.md).
 
@@ -373,7 +376,9 @@ A surface can be stored and active and still get 404 or 503. Check in this order
    same for a disabled, deleted or unknown surface (`no_route_response` in `src/proxy/handler.rs`). Dashboard HTML,
    or 405 on a POST (inference), means the path is outside every prefix: a surface saved before the gateway
    checked routes, or a mistyped URL. 503 `This Access Point is not available.` means the surface matched but is
-   closed with no caller authentication ([The model](#the-model)).
+   closed with no caller authentication (`access_point_status` `not_ready`), or takes a DID from an API Key
+   Provider key it may not use (`access_point_status` `ready`, `serving_status` `not_serving`)
+   ([The model](#the-model)).
 2. **The listen address** equals an `available_listen_addresses` entry, scheme aside.
 3. **The route** starts with a `channel_path_prefix` value, and no route on the same prefix that is longer than it catches the path first.
 4. **The status.** A `disabled` surface gets the same 404. Never run
@@ -454,8 +459,10 @@ route under a prefix.
 
 Every refusal is the same 404 `No surface variant is served at this URL`; a `default_variant_id` that names no
 variant gets 500 `Surface variant configuration error`, and a save that sets one is refused with 400. This holds on
-the Access Point, the Transit Point and Fabric receive, for every MCP version; an MCP request gets JSON-RPC
-`-32603` with its own `id`. The audit records it as `request_rejected` with the reason `unknown_variant`,
+the Access Point, the Transit Point and Fabric receive, for every MCP version. Only a `2026-07-28` MCP request
+on the Access Point or a Transit Point gets JSON-RPC `-32603` with its own `id`; a session revision, and Fabric
+receive, get the plain problem+json (`has_modern_header` in `refuse_access_point_variant` in
+`src/proxy/handler.rs`). The audit records it as `request_rejected` with the reason `unknown_variant`,
 `variant_disabled` or `misconfigured_default` (`select_variant` in `src/config/agent_surface_variants.rs`,
 `refuse_routing` in `src/audit/request_events.rs`).
 
@@ -494,8 +501,9 @@ fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol a2a --lis
 jq '{surface_id, route: .access_point.route}' surface.json
 ```
 
-Open the new surface, which is closed ([The model](#the-model)). **Confirm with the user:** anyone who can reach
-the listener can call this surface and each of its variants.
+Open the new surface, which is closed ([The model](#the-model)). Skip this step for an existing surface: it
+already serves its callers, and the Undo below does not close it again. **Confirm with the user:** anyone who can
+reach the listener can call this surface and each of its variants.
 
 <!-- e2e: variant-a2a -->
 ```bash
@@ -613,23 +621,66 @@ list has it copied onto every TP when it first loads. Write the new shape with `
 document: a write without it that changes a target or TP list on a surface whose TPs hold lists gets 400
 (`trust_check_split` on `AgentSurface` in `src/config/agent_surface.rs`). fabric's
 `add-feature trust-check --edge ma-tp` still writes `target.trust_check_list` ([KI-60](known-issues.md)), and fabric refuses
-`trust-check --transit-point`, so edit the TP's list in the whole document. **Confirm with the user:** calls
-through that TP are checked from the next call, and a check that fails can refuse them.
+`trust-check --transit-point`, so edit the TP's list in the whole document.
 
+`trust-check.json` holds one Trust Check element ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)), and its
+`trust_registry_id` must name a Trust Registry record on this gateway. An element with
+`"subject": "managed_agent"`, allowed only in a TP's list, asks the registry about the managed agent calling out
+instead of the destination, and its result is `input.trust_check_results.managed_agent` (`TrustCheckSubject` in
+`src/trust_registry_verification/trust_check_element.rs`).
+
+**Before.** Save the surface and list the checks each TP holds now:
+
+<!-- e2e: transit-trust-check -->
 ```bash
+SURFACE_ID="${SURFACE_ID:?set SURFACE_ID to the surface whose Transit Point gets the check}"
 fabric agent-gateway surfaces get "$SURFACE_ID" -o json > before.json
-jq --argjson check "$(cat trust-check.json)" '.trust_check_split = true
-  | (.transit.points[] | select(.alias == "orders") | .trust_check_list) += [$check]' before.json > after.json
-fabric agent-gateway surfaces update "$SURFACE_ID" --file after.json -o json \
-  | jq '[.transit.points[] | {alias, checks: (.trust_check_list | length)}]'
+jq '{trust_check_split, points: [.transit.points[]? | {alias, checks: [.trust_check_list[]?.id]}]}' before.json
 ```
 
-`trust-check.json` holds one Trust Check element ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)). An element
-with `"subject": "managed_agent"`, allowed only in a TP's list, asks the registry about the managed agent calling out instead of the destination, and its
-result is `input.trust_check_results.managed_agent` (`TrustCheckSubject` in
-`src/trust_registry_verification/trust_check_element.rs`). **If it fails:** 400 that names `trust_check_split`
-means the document left the marker out. **Undo.** `fabric agent-gateway surfaces update "$SURFACE_ID"
---file before.json`.
+**Change.** **Confirm with the user:** calls through the `orders` TP are checked from the next call, a check that
+fails can refuse them once a policy reads it, and the save runs a full reload of every surface.
+
+<!-- e2e: transit-trust-check -->
+```bash
+SURFACE_ID="${SURFACE_ID:?set SURFACE_ID to the surface whose Transit Point gets the check}"
+jq --slurpfile check trust-check.json '.trust_check_split = true
+  | (.transit.points[] | select(.alias == "orders") | .trust_check_list) += $check' before.json > after.json
+fabric agent-gateway surfaces update "$SURFACE_ID" --file after.json -o json > /dev/null
+```
+
+**Verify.** Read the lists back:
+
+<!-- e2e: transit-trust-check -->
+```bash
+SURFACE_ID="${SURFACE_ID:?set SURFACE_ID to the surface whose Transit Point gets the check}"
+fabric agent-gateway surfaces get "$SURFACE_ID" -o json \
+  | jq '{trust_check_split, points: [.transit.points[]? | {alias, checks: [.trust_check_list[]?.id]}]}'
+```
+
+Expect `orders` to list the new element's `id` after the ones it had, every other TP to keep its list, and
+`trust_check_split` to be `true`: the gateway stores the marker while the surface holds any Trust Check list.
+
+**Undo.** Send `before.json` with the marker, so a TP list it leaves out is saved as empty; without the marker the
+gateway keeps the stored lists of TPs sent without one, answers 200, and the check stays
+(`settle_undeclared_put` and `keep_stored_point_lists` in `src/identity/handlers/surfaces.rs`). Then read the
+lists back:
+
+<!-- e2e: transit-trust-check -->
+```bash
+SURFACE_ID="${SURFACE_ID:?set SURFACE_ID to the surface whose Transit Point gets the check}"
+jq '.trust_check_split = true' before.json > undo.json
+fabric agent-gateway surfaces update "$SURFACE_ID" --file undo.json -o json > /dev/null
+fabric agent-gateway surfaces get "$SURFACE_ID" -o json \
+  | jq '{trust_check_split, points: [.transit.points[]? | {alias, checks: [.trust_check_list[]?.id]}]}'
+```
+
+Expect the lists of the Before step; `trust_check_split` is `null` again when no list is left.
+
+**If it fails.** 400 that names `trust_check_split` means the document left the marker out. 400 `Trust Registry
+reference is not accessible` means `trust_registry_id` names no Trust Registry record this gateway holds, or one
+outside the token's tenant ([g2g.md](g2g.md#connect-a-trust-registry)). No `orders` entry in the Verify output
+means the surface has no TP with that alias and the save changed nothing; add one first ([Transit Points](#transit-points)).
 
 **Worked example: an MCP agent that calls an A2A agent.** **Confirm with the user:** the save runs a full reload,
 and the surface is created open (`"public": true`), so anyone who can reach the listener can call it.
@@ -738,6 +789,7 @@ an earlier point also has. A feature a note concerns also has `variant_notes`.
 | `Could not map channel listen_address to internal port: <addr>` | Listen address is not a listener's external URL | Copy one from `available_listen_addresses` and update |
 | Dashboard HTML, or 405 on POST (inference) | A route saved outside every channel prefix before the gateway checked routes, or a mistyped URL | Put the route under a `channel_path_prefix` |
 | 503 `This Access Point is not available.` (JSON-RPC `-32603` on MCP); `access_point_status` `not_ready` | A closed Access Point with no caller authentication | Add caller authentication ([identity.md](identity.md)), or, once the user agrees, `update --set access_point.public=true` |
+| The same 503 while `access_point_status` is `ready`; `serving_status` `not_serving` on `surfaces get <id>` | The surface takes a DID from an API Key Provider key that is revoked (deleting the surface that owns it revokes it), missing, in another tenant or unreadable; `access_point_status` looks only at `public` and caller authentication (`NotReadyReason` in `src/source_auth/errors.rs`) | Name a key the surface may use: the `blocking` entries of `api_key_references` are the ones to replace ([identity.md](identity.md#when-it-fails)) |
 | 401 on a request with a missing or wrong credential | A closed Access Point refuses it before policy | Send a valid credential; [identity.md](identity.md) |
 | 400 `access_point.route '<r>' is not served by any surface prefix, …` or `… is served by <entry>, …` | A new or changed route outside every surface prefix, or on a path another `gateway.json` entry serves | A route under one of the prefixes the message lists |
 | 400 `access_point.route '<r>' must be a plain path: …` | `$`, `%`, or an empty, `.` or `..` segment in the route | A plain path |

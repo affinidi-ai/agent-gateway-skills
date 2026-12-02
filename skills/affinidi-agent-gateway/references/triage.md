@@ -126,7 +126,7 @@ fabric does not read problem+json's `detail`, so it prints such a body whole.
 | 400 | problem+json `Target authentication failed`, `reason` `target_path_refused`; MCP: JSON-RPC `-32603` with `error.data.reason` | the request's path leaves the Target's base path, so the gateway does not send the Target credential there | [credentials.md](credentials.md) |
 | 401 | problem+json, `type` ending `consent-required`, with `consent_required[]` | delegation needs the user's consent | [credentials.md](credentials.md) |
 | 401 | `Transit token missing or invalid` | an outbound call without the inbound `X-Transit-Token` | [surfaces.md](surfaces.md) |
-| 401 | problem+json `Caller credential missing or invalid`; MCP: JSON-RPC `-32603` | an Access Point that is not public refused a missing or invalid caller credential, before any policy; the log has the reason | [identity.md](identity.md#when-it-fails) |
+| 401 | problem+json `Caller credential missing or invalid`; MCP: JSON-RPC `-32603` | an Access Point that is not public refused a missing or invalid caller credential, before any policy (a `from_jwt_claim` slot still answers 401); the log has the reason | [identity.md](identity.md#when-it-fails) |
 | 401 or 403 | **empty body**, `WWW-Authenticate: Bearer resource_metadata="..."` | the surface's `mcp_http.authorization`, or the Access Point's `caller_authentication.protected_resource`, refused the caller's access token: missing or invalid (401, `error="invalid_token"` when invalid), or without a scope it requires (403, `error="insufficient_scope"`) | [identity.md](identity.md#mcp-client-sign-in) |
 | 401 | anything else | the upstream's own 401, relayed: the target credential is wrong | [credentials.md](credentials.md) |
 | 403 | problem+json, `type` ending `connect-required` or `scope-insufficient`; MCP: JSON-RPC `-32001` with `error.data.reason` `connect_required` or `scope_insufficient` | a Transit Point's `consent_mode: external` grant is missing, ended at its time limit, or lacks a scope the call needs; `data.subject` says whether the caller or the owner must connect | [credentials.md](credentials.md) |
@@ -175,7 +175,7 @@ fabric does not read problem+json's `detail`, so it prints such a body whole.
 | 502 | `{"error":"payment_unconfirmed","detail":"payment gateway returned unexpected status <n>"}` | agent-pay's payment surface answered neither 2xx nor 402 | [protocols.md](protocols.md) |
 | 502 | problem+json `Upstream response too large` | the upstream's answer is larger than `[a2a] max_body_size`, 10 MiB by default | [operations.md](operations.md) |
 | 502 | not problem+json | the upstream's own 502, relayed (inference) | debug the upstream |
-| 503 | problem+json `This Access Point is not available.`; MCP: JSON-RPC `-32603` | the Access Point is closed (`access_point.public: false`) and has no caller authentication, so it refuses every request; `surfaces get` shows `access_point_status` `not_ready` | [Saved but not serving](#saved-but-not-serving) |
+| 503 | problem+json `This Access Point is not available.`; MCP: JSON-RPC `-32603` | the Access Point is closed (`access_point.public: false`) and has no caller authentication, so it refuses every request, and `surfaces get` shows `access_point_status` `not_ready`; or an identity slot names an API key that is revoked, missing, in another tenant or unreadable, and only `serving_status` `not_serving` shows it, with each key's state in `api_key_references` (`access_point_status` stays `ready`) | [Saved but not serving](#saved-but-not-serving) |
 | 503 | `{"error":"payment_unavailable"}` | the surface's payment policy is a local x402 or MPP policy, which the gateway refuses to serve ([KI-61](known-issues.md)) | [protocols.md](protocols.md) |
 | 503 | problem+json with a send-failure text such as `Connection failed to target endpoint` | the endpoint contains `example.com`, `placeholder.` or `your-domain.com`, and the send failed | [surfaces.md](surfaces.md) |
 | 503 | problem+json `Service temporarily unavailable. Retry after ...` | the circuit breaker is open | [operations.md](operations.md) |
@@ -199,7 +199,8 @@ fabric does not read problem+json's `detail`, so it prints such a body whole.
   policy gate and target authentication in the request handler, so a limited request never reached them.
 - **Caller authentication failures answer 401 unless the Access Point is public.** An Access Point that is
   not public refuses a missing or invalid credential with 401 `Caller credential missing or invalid` before any
-  policy. On a public Access Point the failure feeds the policy input instead, so a bad caller credential shows
+  policy. On a public Access Point the failure feeds the policy input instead (a `from_jwt_claim` slot still
+  answers 401), so a bad caller credential shows
   up as a deny, or as a 200 ([identity.md](identity.md)). A surface with `mcp_http.authorization` or
   `caller_authentication.protected_resource` answers 401 or 403 with a `WWW-Authenticate` challenge before any
   policy runs ([identity.md](identity.md#mcp-client-sign-in)).
@@ -221,7 +222,11 @@ behaviour. Check these in order and stop at the first one that fails:
    The same output must show `access_point_status` `ready`: `not_ready` means the Access Point is closed and has
    no caller authentication, so every request gets 503 `This Access Point is not available.` Add caller
    authentication, or open it with `access_point.public: true` once the user confirms that anyone who can reach
-   the listener may call it ([identity.md](identity.md)).
+   the listener may call it ([identity.md](identity.md)). The same 503 comes with `access_point_status` `ready`
+   when `serving_status` is `not_serving`: an identity slot names an API key that is revoked, missing, in
+   another tenant or unreadable, and `api_key_references` gives each key's state. Point the slot at an active
+   key (`NotReadyReason` in `src/source_auth/errors.rs`,
+   `src/identity/provider_key_gate.rs`; [identity.md](identity.md)).
 4. **Surface-scoped reload error text.** Only for an active surface: the single reload does not
    check the status, so on a disabled one it puts the surface back into service (inference).
    `fabric agent-gateway runtime reload --surface <surface-id>` reloads
@@ -556,4 +561,4 @@ gateway fills in.
 - [KI-36](known-issues.md): the routing view re-reads the file and is not proof a route is live.
 - [KI-61](known-issues.md): a surface with a local x402 or MPP payment policy answers 503 `payment_unavailable`.
 
-Sources: [Surface routing model](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surface-routing-model/), [Surface reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/surface-reference/), [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/), [Variants](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/variants/), [Access tokens](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/access-tokens/), [Trace a request's journey across both gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/trace-a-request-across-gateways/), [Changes to check after upgrading](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/upgrade-checks/); gateway source: `src/proxy/handler.rs`, `src/source_auth/errors.rs`, `src/protocols/mod.rs`, `src/audit/request_events.rs`, `src/auth_manager/route_scopes.rs`, `src/delegation_vault/release.rs`, `src/mcp/request_validation.rs`; fabric's `src/client.rs`, `src/commands.rs`, `src/tables.rs`.
+Sources: [Surface routing model](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surface-routing-model/), [Surface reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/surface-reference/), [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/), [Variants](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/variants/), [Access tokens](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/access-tokens/), [Trace a request's journey across both gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/trace-a-request-across-gateways/), [Changes to check after upgrading](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/upgrade-checks/); gateway source: `src/proxy/handler.rs`, `src/source_auth/errors.rs`, `src/identity/provider_key_gate.rs`, `src/protocols/mod.rs`, `src/audit/request_events.rs`, `src/auth_manager/route_scopes.rs`, `src/delegation_vault/release.rs`, `src/mcp/request_validation.rs`; fabric's `src/client.rs`, `src/commands.rs`, `src/tables.rs`.

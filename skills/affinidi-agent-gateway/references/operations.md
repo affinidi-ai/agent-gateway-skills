@@ -181,7 +181,8 @@ and boot stops when `[mcp.continuations]` uses DynamoDB while the store is on di
 On the direct path the rate limit runs after caller authentication and before every policy gate, target auth
 and the upstream send. A closed Access Point refuses a failed credential with 401 before the limiter, so there a
 429 means the caller authenticated; on a public Access Point a failed credential goes on to the limiter and policy,
-so a 429 says nothing about the caller's credentials ([identity.md](identity.md#closed-and-public-access-points)).
+so a 429 says nothing about the caller's credentials (a `from_jwt_claim` slot still answers 401)
+([identity.md](identity.md#closed-and-public-access-points)).
 
 | Setting | Where | Default when the block is absent |
 | --- | --- | --- |
@@ -461,23 +462,29 @@ the log file and standard error, and in exported OTLP spans and logs (`LogRedact
 inside a UUID is kept, so surface and trace IDs stay whole. Check it before the first log read on a gateway that
 serves real callers.
 
-**Before.** Keep a copy of `gateway.json`, and read the redaction settings in the file on disk. `custom_rules` 0
-means the built-in rules apply.
+**Before.** Keep a copy of `gateway.json`, and read the redaction settings in the file on disk. `rules_key`
+false means the built-in rules apply. A `rules` list replaces them, so `rules_key` true with `custom_rules` 0 is
+`"rules": []`, which turns redaction off as surely as `"enabled": false` (`LogRedactor::from_config` in
+`src/observability/log_redact.rs`).
 
 <!-- e2e: log-redaction -->
 ```bash
 fabric agent-gateway api get /v1/gateway/config -o json \
-  | jq '.logging.redaction // {} | {enabled: (.enabled != false), custom_rules: (.rules // [] | length)}'
+  | jq '.logging.redaction // {} | {enabled: (.enabled != false), rules_key: (.rules != null), custom_rules: (.rules // [] | length)}'
 ```
 
-**Change.** Only when `enabled` is `false`, or to redact more than the built-in rules. **Confirm with the user:**
+**Change.** Only when `enabled` is `false`, `rules` is an empty list, or to redact more than the built-in rules. **Confirm with the user:**
 it edits `gateway.json` and needs a restart, which drops every caller's connection
 ([Recipe: change a listener or prefix](#recipe-change-a-listener-or-prefix)). In `gateway.json`, remove
-`"enabled": false`, or set `logging.redaction.rules` to the example configuration's rules, which replace the
+`"enabled": false` and an empty `"rules": []`, or set `logging.redaction.rules` to the example configuration's rules, which replace the
 built-in ones. Parse the file (`jq . gateway.json`), then restart. `[logging]` in `config.toml` sets no redaction.
 
-**Verify.** Run the Before block again and send one request through a surface with a policy. Then, with the
-user's go-ahead for the download, count the markers; the count is above 0.
+**Verify.** Run the Before block again, then make the gateway log one line that a built-in rule redacts:
+`fabric agent-gateway jwt-verification-strategies validate-jwks-uri 'http://127.0.0.1:9/jwks.json?access_token=redaction-check'`
+is refused, and the refusal is logged with the URI (`validate_jwks_uri` in `src/jwt_bearer/handlers.rs`), whose
+`access_token` value the built-in rule "Access and refresh tokens" replaces. It needs the JWT verification
+strategy edit permission. Then, with the user's go-ahead for the download, count the markers; with the built-in
+rules the count is above 0.
 
 <!-- e2e: log-redaction -->
 ```bash
@@ -512,7 +519,7 @@ in the dashboard.
 | Prometheus scrape | `/api/v1/metrics/prometheus` is open to anyone who reaches the port unless `prometheus_auth_enabled` is set; then HTTP Basic |
 | System metrics | The dashboard's CPU and memory history is sampled every 5 s and served from memory, and written to storage at most every 15 minutes and on `SIGTERM` or Ctrl-C (`PERSIST_INTERVAL` in `src/observability/system_metrics.rs`), so a crash loses up to 15 minutes of it |
 | Event notifications | An integration joins an endpoint (email, Slack, webhook, or a stream: Kafka, with TLS and SASL/SCRAM as Amazon MSK needs, Kinesis, Pulsar or Redis Streams) and an event set, and fires on every event in the set: gateway, user (sign-ins and failed sign-ins included), connection point, x402, MPP and Governance Audit events. `GET /v1/integrations/catalog` lists the events and template variables, `/v1/integrations/endpoints` and `/v1/integrations/event-sets` hold the other two parts, and an endpoint secret field may hold `$SECRET:<secret_id>`, resolved at each delivery; `fabric agent-gateway integrations` covers integrations only, so use `fabric agent-gateway api` for the rest. `integrations.view` (role `user`), `integrations.edit` and `integrations.delete` (administrator) guard them all; `integrations.edit` can use and so read every appliance secret, and tokens scoped to a tenant or resource are refused. A user event carries only the user's `user_id`, `role`, `status`, `is_primary`, `created_at` and `updated_at`. The settings' `appliance_id` fills `${APPLIANCE_ID}` in every template. Send a test with `fabric agent-gateway api post /v1/integrations/<id>/test`; a failed send answers 502 with the reason (`src/integrations/definitions/integration.rs`) |
-| Audit forwarding | An active integration whose event set holds audit events, such as `audit.policy_decision`, receives them independently of the VP Audit Log. Change the event set with `fabric agent-gateway api put /v1/integrations/event-sets/<id> --file event-set.json`, starting from `api get` of it; a name outside the catalog gets 400 `Unknown event: <name>`, and an empty set is refused. Each record arrives as the event type `audit.<event>` at least once: receivers deduplicate on its `event_id`. Without limits a record is retried until delivered; the integration's `audit_drop_after_secs` skips records older than that, and `audit_max_attempts` skips a record after that many failed deliveries. Disabling an integration lets go of what it has not received, and once enabled again it receives only new records. Email and Slack send one message per record, without the record itself or its VP, so use a stream or webhook integration on a busy gateway. `agent_gateway_audit_forward_total` counts deliveries by `result`: `delivered`, `failed` or `not_receiving` |
+| Audit forwarding | An active integration whose event set holds audit events, such as `audit.policy_decision`, receives them independently of the VP Audit Log. Integrations name their set by `event_set_id`, so several can share one, and a change to the set changes what every one of them receives. First list the integrations on it: `fabric agent-gateway integrations list -o json \| jq --arg s <id> '[.[] \| select(.event_set_id == $s) \| {id, name}]'`. **Confirm with the user:** naming each listed integration, since each starts or stops receiving those events; or create a set for the one integration with `fabric agent-gateway api post /v1/integrations/event-sets --file event-set.json` (`{"name", "events"}`) and point only it there with `fabric agent-gateway integrations update`. Change the event set with `fabric agent-gateway api put /v1/integrations/event-sets/<id> --file event-set.json`, starting from `api get` of it; a name outside the catalog gets 400 `Unknown event: <name>`, and an empty set is refused. Each record arrives as the event type `audit.<event>` at least once: receivers deduplicate on its `event_id`. Without limits a record is retried until delivered; the integration's `audit_drop_after_secs` skips records older than that, and `audit_max_attempts` skips a record after that many failed deliveries. Disabling an integration lets go of what it has not received, and once enabled again it receives only new records. Email and Slack send one message per record, without the record itself or its VP, so use a stream or webhook integration on a busy gateway. `agent_gateway_audit_forward_total` counts deliveries by `result`: `delivered`, `failed` or `not_receiving` |
 | Audit journal | Every selected record is written first to `journal/` next to the audit file, readable by the gateway's user only, and each destination reads it from its own position, so a slow or unreachable integration falls behind instead of losing records, and delivery resumes after a restart. `agent_gateway_audit_journal_bytes` gives its size; above 256 MiB the gateway logs a warning, and above 1 GiB the destinations holding back its oldest part are moved past it. Only an active node runs it. Alert when `agent_gateway_audit_pipeline_started` is 0, and when `agent_gateway_audit_records_lost_total` or `agent_gateway_audit_sink_skipped_total` grows |
 | A2A protocol versions | `agent_gateway_a2a_protocol_version_total` counts the A2A requests the version check sees by `channel_id`, `negotiated_version` (`0.3`, `1.0`, or `rejected` for a request refused with `-32009`) and `method_era`; read it before you remove `0.3` from a surface's accepted versions ([protocols.md](protocols.md#a2a-surface-settings)) |
 | `fabric agent-gateway settings reset --force` | Turns audit and Prometheus auth off; the password cannot be restored from a saved `settings show`, because reads blank its hash |

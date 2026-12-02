@@ -233,7 +233,7 @@ with `SECRET` exported the same way.
 
 <!-- e2e: g2g-mediator-pause -->
 ```bash
-SELF_ID="${SELF_ID:?set SELF_ID to this gateway's self record}"
+SELF_ID="${SELF_ID:?set SELF_ID to the id of this gateway self record}"
 MEDIATOR_ID="${MEDIATOR_ID:?set MEDIATOR_ID to the mediator that carries the link}"
 umask 077
 jq -n --arg g "$SELF_ID" --arg m "$MEDIATOR_ID" \
@@ -256,16 +256,23 @@ fabric agent-gateway api post "/v1/connection-points/$CP_ID/continue" -o json \
 cat cp-out.json
 ```
 
-Pass `oob_url` and the secret to GW-B's operator. On **GW-B**, accept with the pause as well, give the
-mediator's administrator the `temporary` and `permanent` DIDs the answer lists (with mediator federation, each
-names its own mediator), then continue:
+Pass `oob_url` and the secret to GW-B's operator. On **GW-B**, accept with the pause as well, with `SECRET`
+exported as on GW-A:
 
 ```bash
+OOB_URL="${OOB_URL:?set OOB_URL to the oob_url that GW-A gave}"
 umask 077
 jq -n --arg u "$OOB_URL" '{oob_url: $u, secret: env.SECRET, name: "Partner gateway", description: "", await_mediator_access: true}' > accept.json
-fabric agent-gateway api post /v1/gateways/connect-via-oob --file accept.json -o json \
-  | jq '{id: .gateway.id, status: .gateway.status, dids: [.mediator_access.dids[] | {role, did}]}'
+fabric agent-gateway api post /v1/gateways/connect-via-oob --file accept.json -o json > accept-out.json
 rm -f accept.json
+jq '{id: .gateway.id, status: .gateway.status, dids: [.mediator_access.dids[] | {role, did}]}' accept-out.json
+```
+
+Give the mediator's administrator the `temporary` and `permanent` DIDs the answer lists (with mediator
+federation, each names its own mediator). Once they are admitted, continue on GW-B:
+
+```bash
+PEER_ID="$(jq -r .gateway.id accept-out.json)"
 fabric agent-gateway api post "/v1/gateways/$PEER_ID/continue" -o json | jq '.gateway | {id, status}'
 ```
 
@@ -276,8 +283,8 @@ fabric agent-gateway api post "/v1/gateways/$PEER_ID/continue" -o json | jq '.ga
 /v1/gateways/<gateway-id>/mediator-access` on GW-B, list a pause's DIDs again while it waits.
 
 **Undo.** **Confirm with the user:** it cancels the pairing. On GW-A, `fabric agent-gateway connection-points
-delete <cp-id>`; on GW-B, `fabric agent-gateway connections delete <gateway-id>`. Ask the mediator's
-administrator to remove the DIDs they added.
+delete <cp-id>`; on GW-B, `fabric agent-gateway connections delete <gateway-id>` and `rm -f accept-out.json`.
+Ask the mediator's administrator to remove the DIDs they added.
 
 <!-- e2e: g2g-mediator-pause -->
 ```bash
@@ -288,8 +295,11 @@ rm -f cp-pause.json cp-out.json
 **If it fails.** A continue answers 409 with `code` `mediator_access_refused` and the refused DID's `role`
 and `did` while the mediator still refuses it: the pause stays, so have that DID added and continue again.
 410 means the pause outlived its invitation (on GW-A, `The invitation has expired; create a new connection
-point`): delete it and start again. Any other failure, a timeout included, is 502 and says nothing about the DIDs;
-continue again later. The pause, its keys and its DIDs survive a restart until the invitation expires, and a
+point`): delete it and start again. 502 `Could not check whether the mediator admits <did>: ...`, a timeout
+included, means the gateway could not ask the mediator and says nothing about the DIDs; continue again later. Other statuses carry their own text, such as
+404 `Mediator not found` or 500 `Failed to create OOB invitation` on GW-A, and a plain 409 `The paused
+handshake of this gateway was not found`, with no `code`, on GW-B (`continue_connection_point` in
+`src/gateways/connection_points/handlers.rs`, `continue_gateway` in `src/gateways/handlers.rs`). The pause, its keys and its DIDs survive a restart until the invitation expires, and a
 gateway edit that sets or clears `awaiting-mediator-access` gets 400. The by-ID connection point routes answer
 404 for GW-B's temporary connection point, which lists leave out.
 
@@ -506,9 +516,10 @@ and lands in `input.trust_check_results.managed_agent`. Each entry carries `id`,
 `{code, message}` (`TrustCheckResult` in `src/trust_registry_verification/trust_check_element.rs`).
 A write that changes a target or Transit Point list must send `trust_check_split: true`; on a surface whose
 Transit Points hold lists, a write without it that touches them gets 400 `this surface uses the
-per-Transit-Point Trust Check shape; ...`. `add-feature trust-check --edge ma-tp` sends no such marker ([KI-60](known-issues.md)), so
-there write the element into `transit.points[].trust_check_list` with `surfaces update --file`, adding
-`"trust_check_split": true` to the file. Then attach a surface policy that refuses the request unless every check passed
+per-Transit-Point Trust Check shape; ...`. `add-feature trust-check --edge ma-tp` writes `target.trust_check_list`,
+which the gateway refuses on any `http://` or `https://` target with or without Transit Point lists, and it sends
+no such marker ([KI-60](known-issues.md)). For such a target write the element into
+`transit.points[].trust_check_list` with `surfaces update --file`, adding `"trust_check_split": true` to the file. Then attach a surface policy that refuses the request unless every check passed
 ([policies.md](policies.md)):
 
 ```rego

@@ -46,8 +46,9 @@ for label in ("no key:", "wrong key:"):
     line = after(label)
     assert "Caller credential missing or invalid" in line and line.endswith(" HTTP 401"), line
     assert "API key not found" not in line, "the reason reached the caller: " + line
-ok = after("right key:")
-assert '"echo"' in ok.replace(" ", "") or '"name":"echo"' in ok.replace(" ", ""), ok
+# The upstream may answer as JSON or as an SSE event over several lines, so read the whole reply.
+ok = "\n".join(lines[lines.index("right key:") + 1:]).strip()
+assert '"name":"echo"' in ok.replace(" ", ""), ok
 assert ok.endswith(" HTTP 200"), ok
 PY
     pass "closed: no key and a wrong key get 401 without the reason; the key gets the tool list"

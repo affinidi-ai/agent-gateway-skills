@@ -60,11 +60,11 @@ explains them.
 
 | Ask | What the agent does |
 | --- | --- |
-| "I have an MCP server at http://192.0.2.10:9000/mcp. Put it behind the Agent Gateway." | Creates the surface with `fabric`, reads it back and sends real MCP requests through the gateway. It also tells you to close the direct path to the server, so callers cannot bypass the gateway. |
+| "I have an MCP server at http://192.0.2.10:9000/mcp. Put it behind the Agent Gateway." | Creates the surface with `fabric`, asks before opening it to callers, reads it back and sends real MCP requests through the gateway. It also tells you to close the direct path to the server, so callers cannot bypass the gateway. |
 | "Raise the rate limit on payments-mcp from 60 to 600 per minute. People are using it." | Saves the current surface, asks before changing anything callers feel, changes only that surface, and verifies it without flooding it. |
 | "Only let through callers whose JWT has the claim role=agent." | Writes the policy against the input the gateway really gives it, and has you capture that input from one real request before you rely on the rule. |
 | "Every call to my surface gets a 403. Its policy allows callers whose `input.caller.jwt_bearer.claims.role` is `agent`." | Finds the cause: `input.caller` does not exist, so the rule never matches and the default deny applies. It saves the current policy, simulates the fix, says which surfaces it changes, and changes it only after you agree. |
-| "A wrong API key still reaches the upstream. Is caller auth broken?" | Explains that a failed caller credential does not block a request on its own, proposes a policy that refuses it, and checks that a wrong key is refused and a valid one gets through. |
+| "A wrong API key still reaches the upstream. Is caller auth broken?" | Checks whether the surface is public: a closed surface refuses a wrong key with 401 before any policy, and a public one passes it to policy. It proposes the fix, and checks that a wrong key is refused and a valid one gets through. |
 | "What redirect URI do I give Google for per-user credential delegation?" | Reads the callback route from your running gateway rather than guessing it, and works out the exact URI to register. |
 | "A contractor just left. Revoke their delegated grants and check it worked." | Finds the grants, names what it will revoke, waits for your yes, revokes them, confirms they are gone, and reminds you to revoke the tokens at each OAuth provider too. |
 | "An MCP client gets -32022 'Unsupported protocol version' through the gateway." | Explains the gateway's MCP protocol-version check, that no setting widens it, and what to change instead. |

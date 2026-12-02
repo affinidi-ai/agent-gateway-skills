@@ -40,7 +40,7 @@ missing or invalid depends on `access_point.public` (`AgentSurface::rejects_fail
 | --- | --- | --- |
 | `false`: closed, what `surfaces create` stores when the request does not set it | one or more methods | refused with 401 before policy, the rate limit and the target |
 | `false` | none (and no `mcp_http.authorization`) | every request, discovery reads included, gets 503 `This Access Point is not available.`; `access_point_status` is `not_ready` |
-| `true`: public | any | goes on to policy as `input.source_auth.method == "failed"` |
+| `true`: public | any | goes on to policy as `input.source_auth.method == "failed"` (a `from_jwt_claim` slot still answers 401) |
 | absent: stored without the field | one or more methods | refused with 401, as on a closed Access Point |
 | absent | none | every caller is admitted |
 
@@ -158,18 +158,20 @@ fabric agent-gateway surfaces add-feature "$SURFACE_ID" caller-auth --file calle
 ```
 
 **Verify.** On a closed Access Point, no key and a wrong key get HTTP 401 with JSON-RPC `-32603`
-`Caller credential missing or invalid`, and the key gets through.
+`Caller credential missing or invalid`, and the key gets through. The key reaches curl from the mode-600 header
+file `caller-key.hdr`, never its command line; delete that file once the checks are done.
 
 <!-- e2e: caller-auth-mcp -->
 ```bash
 SURFACE_ID="${SURFACE_ID:?set SURFACE_ID}"
+umask 077; printf 'X-API-Key: %s\n' "$(cat caller-key)" > caller-key.hdr
 fabric agent-gateway surfaces get "$SURFACE_ID" -o json > surface.json
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
 mcp() { curl -sS -w ' HTTP %{http_code}' "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@"; echo; }
 CALL='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}'
 echo "no key:";    mcp -d "$CALL"
 echo "wrong key:"; mcp -H 'X-API-Key: not-the-key' -d "$CALL"
-echo "right key:"; mcp -H "X-API-Key: $(cat caller-key)" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+echo "right key:"; mcp -H @caller-key.hdr -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
 Expect two `Caller credential missing or invalid` answers with HTTP 401, then your tool list with HTTP 200. The
@@ -213,13 +215,14 @@ through.
 <!-- e2e: caller-auth-mcp -->
 ```bash
 SURFACE_ID="${SURFACE_ID:?set SURFACE_ID}"
+umask 077; printf 'X-API-Key: %s\n' "$(cat caller-key)" > caller-key.hdr
 fabric agent-gateway surfaces get "$SURFACE_ID" -o json > surface.json
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
 mcp() { curl -sS -w ' HTTP %{http_code}' "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@"; echo; }
 CALL='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}'
 echo "no key:";    mcp -d "$CALL"
 echo "wrong key:"; mcp -H 'X-API-Key: not-the-key' -d "$CALL"
-echo "right key:"; mcp -H "X-API-Key: $(cat caller-key)" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+echo "right key:"; mcp -H @caller-key.hdr -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
 Expect `Tool 'echo' is not allowed by policy: Missing credential: API key not found in request`, then
@@ -239,8 +242,10 @@ fabric agent-gateway policies delete "$POLICY_ID"
 fabric agent-gateway secrets delete "$KEY_SECRET_ID"
 ```
 
-**If it fails.** Every call 503 `This Access Point is not available.` means the method was not saved, so the
-closed surface has no caller authentication: read `access_point_status`. Every call allowed means the surface is
+**If it fails.** Every call 503 `This Access Point is not available.` with `access_point_status` `not_ready`
+means the method was not saved, so the closed surface has no caller authentication. With `access_point_status`
+`ready`, the surface takes a DID from an API Key Provider key it may not use: read `serving_status` and the
+`blocking` entries of `api_key_references` ([When it fails](#when-it-fails)). Every call allowed means the surface is
 public with no policy attached. The right key still denied on a public surface means the policy tests the wrong
 value; capture the input ([policies.md](policies.md)); every call denied with `no policy is loaded for this
 channel` means it did not compile. Read the key from an HTTP header: `mcp_meta` and `a2a_extension` never yield a
@@ -267,11 +272,12 @@ fabric agent-gateway surfaces add-feature "$SURFACE_ID" caller-auth --file calle
 SURFACE_ID="${SURFACE_ID:?set SURFACE_ID}"
 fabric agent-gateway surfaces get "$SURFACE_ID" -o json > surface.json
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
+umask 077; printf 'X-API-Key: %s\n' "$(cat caller-key)" > caller-key.hdr
 MSG='{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"kind":"message","role":"user","messageId":"m-1","parts":[{"kind":"text","text":"hello"}]}}}'
 a2a() { curl -sS -w ' HTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' "$@" -d "$MSG"; }
 echo "no key:";    a2a
 echo "wrong key:"; a2a -H 'X-API-Key: not-the-key'
-echo "right key:"; a2a -H "X-API-Key: $(cat caller-key)"
+echo "right key:"; a2a -H @caller-key.hdr
 echo "agent card without a key:"; curl -sS -o /dev/null -w 'HTTP %{http_code}\n' "$URL/.well-known/agent-card.json"
 ```
 
@@ -369,7 +375,8 @@ fabric agent-gateway api-keys list --agent-id "$SURFACE_ID" -o json | jq '[.[] |
 ```
 
 **Change.** **Confirm with the user:** this deletes the surface without a prompt ([KI-34](known-issues.md)), and
-each listed key's client stops authenticating at once, for good.
+each listed key's client stops authenticating at once, for good, and any surface whose identity takes its DID
+from one of these keys answers 503 ([When it fails](#when-it-fails)).
 
 <!-- e2e: surface-delete-revokes-keys -->
 ```bash
@@ -386,9 +393,14 @@ SURFACE_ID="${SURFACE_ID:?set SURFACE_ID}"
 fabric agent-gateway api-keys list -o json | jq --arg s "$SURFACE_ID" '[.[] | select(.agent_id == $s) | {key_id, status}]'
 ```
 
-**Undo.** None: a revoke is permanent. Issue new keys on the new surface. **If it fails.** A `warnings` entry
-with `code` `api_keys_left_active` names keys that stay active until a node next becomes active; delete each one
-with `fabric agent-gateway api-keys delete <key-id> --agent-id "$SURFACE_ID" --yes`.
+**Undo.** None: a revoke is permanent. Issue new keys on the new surface.
+
+**If it fails.** A `warnings` entry with `code` `api_keys_left_active` means keys stay active until a gateway node
+next becomes active. It names them, or says the key folder could not be read and names none; then the Verify list
+shows which are still `active`. **Confirm with the user:** each listed key is deleted for good. Delete each with
+the same administrator's unscoped token the Verify step needs: once the surface is gone, any other caller gets 404
+(`ParentAuthorization::Orphaned` in `src/api_keys/handlers.rs`):
+`fabric agent-gateway api-keys delete <key-id> --agent-id "$SURFACE_ID" --yes`.
 
 ## Closing the direct path
 
@@ -527,11 +539,15 @@ store, `_storage/identities` by default. The DID changes:
 | `static` | nothing: the DID is used verbatim | never |
 
 Every hashed mode also changes when the identity store is wiped or not persisted across a redeploy
-([KI-15](known-issues.md)). A caller's delegated grants are keyed by its identity hash: the SHA-256 of the
+([KI-15](known-issues.md)). A caller's delegated grants are keyed by its identity hash, a SHA-256 of the
 authentication method, its issuer, the surface's tenant and the principal (a JWT's `principal_claim`, `sub` by
-default). A JWT without that claim has no identity hash, so a surface that would give its caller a delegated
-credential answers it with 403. While `AG_IDENTITY_HASH_PEPPER` is unset or differs from the one the stored grants
-were written under, the gateway neither sweeps nor uses those grants ([credentials.md](credentials.md)).
+default); to recompute one, use the full formula in
+[credentials.md](credentials.md#recipe-per-user-delegation-mcp-and-a2a) (`principal_hash` in
+`src/source_auth/models.rs`). A JWT without that claim has no identity hash, so a surface that would give its
+caller a delegated credential answers it with 403. Grants by binding, made through the connect API and a Transit
+Point's `consent_mode: external`, are stored only while `AG_IDENTITY_HASH_PEPPER` is set, and while it differs
+from the one they were written under the gateway neither sweeps nor uses them (`require_grant_storage` in
+`src/delegation_vault/storage.rs`, [KI-15](known-issues.md)). Direct-path delegated grants keep working without it.
 
 List the agents the gateway knows, managed DIDs included, with `fabric agent-gateway api get /v1/agents -o json`;
 it needs `surfaces.view`, there is no dedicated command, and the dashboard shows the same list as its agent
@@ -656,6 +672,7 @@ on a stored surface that serves callers without verifying a JWT (`from_jwt_claim
 | a call with no or a bad credential succeeds | the Access Point is public (`access_point.public` true) and no policy requires a method, or it has no caller authentication and no `public` field | [Require an API key](#require-an-api-key); [Closed and public Access Points](#closed-and-public-access-points) |
 | 401 `Caller credential missing or invalid` | the Access Point is closed and the credential is missing, wrong, or one of two credentials sent at once; the reason is in the gateway log | send exactly one valid credential |
 | 503 `This Access Point is not available.` on every call, discovery included | the Access Point is closed and has no caller authentication: `access_point_status` is `not_ready` | add a caller authentication method, or [open it](#open-or-close-an-access-point) |
+| the same 503 while `access_point_status` is `ready` | an identity slot, the target's identity injection or a Transit Point takes its DID from an API Key Provider key that is revoked (as when its surface was deleted), missing or unreadable, or, under `[credential_policy]` `tenant_credential_isolation = "enforce"` in `config.toml`, another surface's; `serving_status` is `not_serving`, and the log names `api_key_revoked`, `api_key_missing`, `api_key_store_unavailable` or `provider_key_tenant` (`NotReadyReason` in `src/source_auth/errors.rs`, `src/identity/provider_key_gate.rs`) | the `blocking` entry of `api_key_references` names the key: point the slot at an active key of this surface and save, which gives the surface a new DID |
 | a policy on `input.source_auth.subject` denies API-key callers | `subject` is `jwt_bearer` only | test `input.source_auth.method` |
 | a policy expecting `api_key_provider` always denies | success reports `api_key` | match `"api_key"` |
 | `reason` (or log) `Missing credential: API key not found in request` | no header, or a different header name | send the `extraction.field` header |

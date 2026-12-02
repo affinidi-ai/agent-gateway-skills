@@ -147,7 +147,10 @@ upstream negotiates it; one that asks for any other version is forwarded asking 
    used only for the gateway's own elicitation, keyed by surface and ID, so another surface's client cannot
    pick up its consent prompts. The client's `Mcp-Session-Id` and `MCP-Protocol-Version` headers go upstream
    unchanged. `tools/list` is
-   always buffered so filtering and MCP Tool Gating can run; other SSE replies stream through. A
+   always buffered so filtering and MCP Tool Gating can run; other SSE replies stream through. An answer to a
+   session request that the upstream sends as `text/event-stream`, unless the request is `tools/list`, goes back
+   without the response policy or any other check the gateway makes on an answer, such as response extension
+   validation: the stream pass-through in `src/proxy/handler.rs` returns before them. A
    `2026-07-28` request has no session: the gateway removes `Mcp-Session-Id` and `Last-Event-ID` before
    forwarding it and mints none.
 6. **The GET stream and `DELETE` are the gateway's own.** A `GET` with `Accept: text/event-stream`, on any
@@ -716,8 +719,9 @@ the surface's target is an A2A proxy, whose versions cannot change ([proxies.md]
 forwarded instead of refused: the surface you changed is not the one the caller reaches; on a `fabric://`
 surface, change the surface on the sending gateway. The undo fails because `a2a-before.json` holds `null`: the
 surface had no block, so undo with `--unset access_point.a2a`. Every request, the card read included, gets 503 `This Access Point is
-not available.`: the surface has no caller authentication and is not public, so use the caller's credential
-or open it as in the card recipe.
+not available.`: the surface has no caller authentication and is not public, so add caller authentication
+([identity.md](identity.md)) and send the caller's credential, or open it as in the card recipe. **Confirm with
+the user:** an open surface lets anyone who can reach the listener call this agent.
 
 ## Worked example: an A2A agent over HTTPS, end to end
 
@@ -914,7 +918,7 @@ MCP rows first, then A2A, then the card and payments.
 | 500 `Invalid MCP HTTP configuration` | The surface's `mcp_http.allowed_origins` holds an entry that is not an exact `http(s)` origin; every MCP request on the surface fails, and the log says `Invalid MCP HTTP configuration: <reason>` | Write each entry as scheme, host and port only, such as `https://app.example.com` |
 | 500 `Invalid MCP metadata configuration` | `target.custom_metadata`, `target.response_custom_metadata` or `access_point.response_custom_metadata` is invalid; every MCP POST on the surface fails | Fix that field ([identity.md](identity.md)) |
 | 400 `Failed to read request body`, or on an MCP surface 400 `-32600` `Failed to read MCP request body` | The request body could not be read: a client disconnect or broken chunking | Retry; check the client or a proxy in front |
-| 503 `This Access Point is not available.` (MCP: JSON-RPC `-32603`; A2A: problem+json), every request including the agent card | The surface's Access Point is closed and authenticates no caller, or derives its DID from an API key it may not use (`access_point_status` `not_ready` on `surfaces get`) | Add caller authentication ([identity.md](identity.md)), or set `access_point.public` to `true` |
+| 503 `This Access Point is not available.` (MCP: JSON-RPC `-32603`; A2A: problem+json), every request including the agent card | The surface's Access Point is closed and authenticates no caller (`access_point_status` `not_ready` on `surfaces get`), or the surface takes a DID from an API Key Provider key that is revoked, missing, in another tenant or unreadable (`access_point_status` stays `ready`; `serving_status` is `not_serving`, and `api_key_references` marks the key `blocking`) | Add caller authentication ([identity.md](identity.md)), or set `access_point.public` to `true`; for a key, name one the surface may use |
 | 422 `Request protocol 'mcp' does not match access point protocol 'a2a'`, or the reverse | An MCP method sent to an A2A surface, or an A2A method (either spelling) to an MCP surface | Use a surface of the caller's protocol |
 | A2A 400 `-32009` `Unsupported A2A protocol version '<v>'` | `A2A-Version` names a version the surface does not accept; on a surface that accepts only `1.0`, such as a new A2A proxy surface, also `0.3` or no header | Send a version from `error.data.supported`, usually `A2A-Version: 1.0`, or, unless the target is an A2A proxy, add `0.3` to the surface's `access_point.a2a.accepted_versions` |
 | A2A 400 `-32602` `Invalid params` | The surface's validation is `full`, and a required A2A field is missing, empty or not allowed in the version the method's spelling belongs to; `error.data.errors[]` names each, up to 20, and `error.data.truncated` marks more | Fix the named fields, with the values of the method's version: `SendMessage` takes `ROLE_USER`, `message/send` takes `user` |

@@ -35,6 +35,14 @@ verify() {
     grep -q 'max_consent_age_secs must be from 60' too-short.out || fail "the refusal does not name the range" too-short.out
     pass "a limit under one minute is refused"
 
+    jq -n '{max_consent_age_secs: 31536001}' > too-long.json
+    if fab agent-gateway credential-providers update "$PROVIDER_UUID" --file too-long.json -o json > too-long.out 2>&1; then
+        fail "a limit one second over 365 days was accepted" too-long.out
+    fi
+    grep -q 'max_consent_age_secs must be from 60 to 31536000' too-long.out \
+        || fail "the refusal does not name the range" too-long.out
+    pass "a limit over 365 days is refused"
+
     jq -n '{max_consent_age_secs: 0}' > remove-limit.json
     fab agent-gateway credential-providers update "$PROVIDER_UUID" --file remove-limit.json -o json > removed.json
     jq -e '.max_consent_age_secs == null' removed.json > /dev/null || fail "0 did not remove the limit" removed.json

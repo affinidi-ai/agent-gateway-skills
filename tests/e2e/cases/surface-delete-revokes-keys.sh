@@ -38,7 +38,9 @@ cleanup() {
     if [ -n "${SURFACE_ID:-}" ] && fab agent-gateway surfaces get "$SURFACE_ID" -o json > /dev/null 2>&1; then
         fab agent-gateway surfaces delete "$SURFACE_ID" > /dev/null
     fi
+    # Once the surface is gone only an unrestricted caller may delete its key; anyone else gets 404, which
+    # the runner reports as a key left behind.
     if [ -n "${KEY_ID:-}" ] && [ -n "${SURFACE_ID:-}" ]; then
-        fab agent-gateway api-keys delete "$KEY_ID" --agent-id "$SURFACE_ID" --yes > /dev/null 2>&1 || true
+        fab agent-gateway api-keys delete "$KEY_ID" --agent-id "$SURFACE_ID" --yes > /dev/null
     fi
 }

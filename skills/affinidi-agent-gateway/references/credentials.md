@@ -34,9 +34,12 @@ fabric agent-gateway surfaces get <surface-id> -o json | jq '{auth: .target.auth
 ```
 
 By default the `secrets`, `credential-providers` and `delegation-vault` commands need the `administrator` role,
-`surfaces` reads need only `user`, and `runtime show surface-routing` needs no role. A tenant's access token
-lists only its own tenant's grants. `delegation-vault revoke`, `revoke-user` and a consent limit answer 403 to
-anything but a dashboard session or an appliance-wide access token.
+`surfaces` reads need only `user`, and `runtime show surface-routing` needs no role for a session. An access
+token with explicit scopes needs `settings.view` for `runtime show surface-routing` and gets 403 without it
+(`ROUTE_SCOPES` in `src/auth_manager/route_scopes.rs`), so add `--scope settings.view` when you create one for
+these reads. A tenant's access token lists only its own tenant's grants. `delegation-vault revoke`,
+`revoke-user` and a consent limit answer 403 to anything but a dashboard session or an appliance-wide access
+token.
 
 ## Three things called credentials
 
@@ -78,6 +81,9 @@ while `--value` stores its argument exactly as given.
   and the body names the records you may view. Remove the references first. To delete it anyway, which breaks
   every record that uses it on its next request, send
   `fabric agent-gateway api delete "/v1/secrets/<id>?force=true"` with the secret's UUID `id`.
+- An appliance-wide secret that an integration endpoint uses is refused first, with 409
+  `The secret is used by these integration endpoints: <names>`, and `force=true` does not skip it
+  (`delete_secret` in `src/secrets/handlers.rs`). Change those endpoints to another secret first.
 - Secrets live where `secrets_backend` in `config.toml` says ([operations.md](operations.md#configuration-files)). `filesystem`, the default, is the only working
   one: `aws` starts, but every secret call then fails with
   `AWS Secrets Manager backend not yet implemented. Please use filesystem backend.`, and any other value logs
@@ -334,20 +340,22 @@ consents once, and every user's tokens are then stored on the gateway.
   the lowercase hex SHA-256 of the JSON array `[method, issuer, tenant, subject]` without spaces, where `tenant`
   is the surface's `tenant_id` or `null`. For a JWT it is `["jwt_bearer", iss, tenant, sub]` (the verification
   strategy's `principal_claim` in place of `sub`, with the claim's name appended); for an API key
-  `["api_key", "", tenant, secret_id]`. So every caller of one `api_key` method is one user, whichever key in the
-  secret it sends ([KI-14](known-issues.md)), and a JWT without the claim or without `iss` gets 403
-  `identity-required`.
+  `["api_key", "", tenant, secret_id]`; for a per-client key from an API Key Provider
+  `["api_key_provider", agent_id, tenant, key_name]`. So every caller of one `api_key` method is one user,
+  whichever key in the secret it sends ([KI-14](known-issues.md)), and a JWT without the claim or without `iss`
+  gets 403 `identity-required` (`principal_hash` in `src/source_auth/models.rs`).
 - Turn on encryption at rest first ([KI-03](known-issues.md)).
-- Users must reach the gateway over `https` at a public host name, which becomes the `callback_url`; the consent
-  start page's cookie works only there.
+- Users must reach the gateway over `https` at a public host name, which becomes the `callback_url`; the cookie
+  the consent start POST sets works only there.
 - The target must not be `proxy://`. An MCP proxy answers a `2024-11-05` request before delegation runs, so
   its surface's `outbound_credentials` are never resolved: no consent prompt and no delegated token
   ([proxies.md](proxies.md)).
 
 **Change.** **Confirm with the user:** this stores the IdP client's ID and secret on the gateway. Store them,
 create the provider, then set its `callback_url` from the `callback_path` the create returns. The last line
-fails when the stored `callback_url` is not that URL. Register the printed `callback_url` at the IdP as the
-client's redirect URI.
+fails when the stored `callback_url` is not that URL. The update writes to its own file, so `provider.json` keeps
+the provider's `id` when it fails: fix the cause and run the update again, never the create. Register the
+printed `callback_url` at the IdP as the client's redirect URI.
 
 <!-- e2e: delegation-mcp -->
 ```bash
@@ -366,9 +374,10 @@ jq -n --arg slug "$PROVIDER_SLUG" --arg a "$AUTHORIZE_URL" --arg t "$TOKEN_URL" 
   default_scopes: ["read"]}' > provider-doc.json
 fabric agent-gateway credential-providers create --file provider-doc.json -o json > provider.json
 jq --arg base "$PUBLIC_GATEWAY_URL" '{callback_url: ($base + .callback_path)}' provider.json > callback-doc.json
-fabric agent-gateway credential-providers update "$(jq -r .id provider.json)" --file callback-doc.json -o json > provider.json
-jq '{id, provider_id, callback_path, callback_url}' provider.json
-test "$(jq -r .callback_url provider.json)" = "$PUBLIC_GATEWAY_URL$(jq -r .callback_path provider.json)"
+fabric agent-gateway credential-providers update "$(jq -r .id provider.json)" --file callback-doc.json \
+  -o json > provider-callback.json
+jq '{id, provider_id, callback_path, callback_url}' provider-callback.json
+test "$(jq -r .callback_url provider-callback.json)" = "$PUBLIC_GATEWAY_URL$(jq -r .callback_path provider-callback.json)"
 ```
 
 Bind the provider by its UUID `id`, never the slug. A binding defaults to
@@ -589,8 +598,8 @@ same key replaces the old grant. A grant from the `2026-07-28` flow also records
   active key source, and there is no command to rotate the master key.
 - The OAuth `state` holds the vault key and the PKCE verifier, travels in the authorisation URL and is never
   stored. It is sealed under the at-rest key while encryption is on, and otherwise with AES-256-GCM under a key
-  derived from the identity-hash pepper (`AG_IDENTITY_HASH_PEPPER`); the start page's cookie binds it to one
-  browser. The callback refuses a state this gateway did not seal, one older than 10 minutes, and one already
+  derived from the identity-hash pepper (`AG_IDENTITY_HASH_PEPPER`); the cookie the start POST sets binds it to
+  one browser. The callback refuses a state this gateway did not seal, one older than 10 minutes, and one already
   used; the gateway process remembers used states for 15 minutes. With encryption off and an ephemeral pepper, a
   restart invalidates every open sign-in link ([KI-15](known-issues.md)).
 
@@ -640,7 +649,7 @@ users must sign in again on their next call.
 
 <!-- e2e: consent-limit -->
 ```bash
-PROVIDER_UUID="${PROVIDER_UUID:?set PROVIDER_UUID to the provider's id}"
+PROVIDER_UUID="${PROVIDER_UUID:?set PROVIDER_UUID to the id of the provider}"
 MAX_CONSENT_AGE_SECS="${MAX_CONSENT_AGE_SECS:?set MAX_CONSENT_AGE_SECS, for example 2592000 for 30 days}"
 fabric agent-gateway api get "/v1/credential-providers/$PROVIDER_UUID/consent-impact?max_consent_age_secs=$MAX_CONSENT_AGE_SECS"
 ```
@@ -693,7 +702,7 @@ shows the type and `null`.
 
 <!-- e2e: provider-deactivate -->
 ```bash
-PROVIDER_UUID="${PROVIDER_UUID:?set PROVIDER_UUID to the provider's id}"
+PROVIDER_UUID="${PROVIDER_UUID:?set PROVIDER_UUID to the id of the provider}"
 fabric agent-gateway api post "/v1/credential-providers/$PROVIDER_UUID/deactivate" | jq '{id, provider_id, deactivated_at}'
 ```
 
@@ -769,6 +778,8 @@ and a top-level `reason`; on an MCP surface it is a JSON-RPC `-32603` error with
 | 400 `Target authentication method credential_lookup is not supported; use static_secret or credential_provider` | `target.auth` method `credential_lookup` | use `static_secret` or `credential_provider` |
 | 400 `secret_id cannot start with atgk_, which is reserved for API key ids` | a new secret's `secret_id` | choose another `secret_id` |
 | 409 `The secret is in use; remove its references first, or delete it with force=true` | `secrets delete` of a secret a record uses | remove the references first |
+| 409 `The secret is used by these integration endpoints: <names>` | `secrets delete` of an appliance-wide secret the named integration endpoints use; `force=true` does not skip it | change those endpoints to another secret, then delete |
+| 403 on `runtime show surface-routing` | an access token with explicit scopes but not `settings.view` | create the token with `--scope settings.view` as well |
 | 409 `provider_in_use` | provider delete while a surface binds it or uses it for `target.auth` | remove the bindings, or deactivate the provider |
 | the upstream's own 401, no gateway error | wrong header name, format or value in `target.auth`, or `passthrough` | check `target.auth` |
 | 403 `https://affinidi.com/atg/errors/identity-required` | bindings on a surface whose caller did not authenticate, or a JWT without its principal claim or `iss` | configure caller auth and send a credential that names the user |
@@ -801,4 +812,4 @@ and a top-level `reason`; on an MCP surface it is a JSON-RPC `-32603` error with
 [KI-13](known-issues.md), [KI-14](known-issues.md), [KI-15](known-issues.md), [KI-16](known-issues.md),
 [KI-17](known-issues.md), [KI-18](known-issues.md), [KI-27](known-issues.md).
 
-Sources: [Credentials](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/credentials/), [A2A protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/a2a/), [Secrets concepts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/secrets/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Limit surface access by agent identity](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/limit-surface-access-by-agent-identity/), [Configure per-caller Credential Delegation](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/configure-per-caller-credential-delegation/), [Secrets reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/secrets/); gateway source: `src/proxy/handler.rs`, `src/proxy/credential_delegation.rs`, `src/credential_providers/handlers.rs`, `src/delegation_vault/handlers.rs`, `src/delegation_vault/oauth.rs`, `src/delegation_vault/consent_age.rs`, `src/source_auth/models.rs`, `src/secrets/handlers.rs`, `src/config/credential_policy.rs`; fabric's `src/client.rs`, `src/commands.rs`.
+Sources: [Credentials](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/credentials/), [A2A protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/a2a/), [Secrets concepts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/secrets/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Limit surface access by agent identity](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/limit-surface-access-by-agent-identity/), [Configure per-caller Credential Delegation](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/configure-per-caller-credential-delegation/), [Secrets reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/secrets/); gateway source: `src/proxy/handler.rs`, `src/proxy/credential_delegation.rs`, `src/credential_providers/handlers.rs`, `src/delegation_vault/handlers.rs`, `src/delegation_vault/oauth.rs`, `src/delegation_vault/consent_age.rs`, `src/source_auth/models.rs`, `src/secrets/handlers.rs`, `src/config/credential_policy.rs`, `src/auth_manager/route_scopes.rs`; fabric's `src/client.rs`, `src/commands.rs`.

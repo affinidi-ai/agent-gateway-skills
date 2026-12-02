@@ -236,9 +236,11 @@ nothing. Surface calls use the new spec on their next request.
   and the gateway logs it. Create a proxy with `"direct_access": false` unless a caller needs that route: the
   route then answers as if no proxy had that path.
 - **Backend credentials come from the surface:** `target.auth` with a stored secret's `secret_id`
-  ([credentials.md](credentials.md)). A secret that does not resolve gives HTTP 502
-  `Target authentication failed` under the default `fallback: reject`, as on a direct target
-  (`TARGET_AUTH_FAILED` in `src/proxy/handler.rs`).
+  ([credentials.md](credentials.md)). A secret that does not resolve gives HTTP 500
+  `Target authentication failed` with `reason` `target_auth_misconfigured` under the default `fallback: reject`,
+  as on a direct target, and a secret store that cannot be read gives 503 `target_auth_unavailable`; an MCP
+  caller gets JSON-RPC `-32603` with the reason in `error.data.reason` (`TargetAuthFailure` in
+  `src/proxy/handler.rs`).
 - **Tools only.** For a `2024-11-05` request the built-in server answers `initialize`, `tools/list` and
   `tools/call`, and tool-layer failures come back as HTTP 200, code -32603, `MCP proxy error: <detail>`. A
   `2026-07-28` request gets its JSON-RPC error with an HTTP error status, and a REST call that cannot be sent, or
@@ -369,11 +371,11 @@ fabric agent-gateway surfaces list -o json | jq --arg id "<proxy-id>" \
 | -32000 `Access denied: insufficient permissions for this tool` | Tool policy denied, or no entry and no `"*"` | Add an entry or a `"*"` default |
 | -32001 `Tool '<name>' is not allowed by policy: Tool is not available` | MCP Tool Gating hides the tool | Check `target.mcp_tool_gating` ([policies.md](policies.md#check-mcp-tool-gating-before-you-save-it)) |
 | -32000 with a policy reason, or `Response blocked by policy` | The response policy denied or errored after the API answered | Fix the response policy |
-| HTTP 502 `Target authentication failed` | `target.auth` names a secret that does not resolve | Create the secret or fix `secret_id` |
-| `A2A proxy secret is not accessible` | `backend.secret_id` is a UUID, a name, blank, or another tenant's; for a tenant's proxy, also an appliance-wide secret |
+| HTTP 500 `Target authentication failed`, `reason` `target_auth_misconfigured` (MCP: JSON-RPC `-32603`, the reason in `error.data.reason`); 503 `target_auth_unavailable` when the secret store cannot be read | `target.auth` names a secret that does not resolve | Create the secret or fix `secret_id` |
+| `A2A proxy secret is not accessible` | `backend.secret_id` is a UUID, a name, blank, or another tenant's; for a tenant's proxy, also an appliance-wide secret | The `secret_id` from `fabric agent-gateway secrets list` |
 | 503 `This Access Point is not available.` | The surface in front of the proxy is closed and has no caller auth | Add caller auth, or open it as in Step 4 |
 | A tool error `REST response does not carry the file its tool declares` | The REST answer lacks a string at the `x-gateway-file` pointer, or it is not in the declared encoding | Fix the declaration, or the API |
-| A credentialed tool call fails on a redirect | The gateway's REST client follows no redirect with the target credential | Point `base_url` at the final host | The `secret_id` from `fabric agent-gateway secrets list` |
+| A credentialed tool call fails on a redirect | The gateway's REST client follows no redirect with the target credential | Point `base_url` at the final host |
 | `backend.base_url is not a permitted egress target` | Private, loopback or metadata IP literal, or `localhost`, as the Direct Line URL | The public endpoint |
 | -32020 `A2A proxy target blocked by egress policy:` | The Direct Line hostname resolves to a private, loopback or metadata address | The public endpoint |
 | `target A2A Proxy configuration is invalid` | `a2a-proxy://` on an MCP surface | Protocol `a2a` or `ap2` |

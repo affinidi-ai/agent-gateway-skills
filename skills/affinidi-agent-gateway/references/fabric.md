@@ -177,7 +177,9 @@ status, never their own.
 Use a PAT for anything non-interactive. The secret (`agpat_...`) is shown once and only its hash is
 stored; the ID is `agat_...`. **Confirm with the user:** the token acts as
 them, within its scopes, until it expires or is revoked.
-`fabric agent-gateway tokens create --name ci-readonly --scope surfaces.view --expires-at 2027-01-01T00:00:00Z`:
+`fabric agent-gateway tokens create --name ci-readonly --scope surfaces.view --scope settings.view --expires-at 2027-01-01T00:00:00Z`
+(one scope per `--scope`; `runtime show surface-routing`, the skill's first read, needs `settings.view` and gets
+403 without it):
 table output is the secret alone on stdout (pipe it into a secret store), with `Created access token '<id>'` and a
 `note:` on stderr; `-o json` prints the whole record, `token` and `id` included. Each scope must be a key of
 the gateway's permission map; a scope your role lacks is accepted but grants nothing, because every call also
@@ -195,10 +197,11 @@ names from the roles list above:
 - A token with scopes reaches only the routes its scopes cover, and gets 403 with an empty body anywhere else
   (`access_token_request` in `src/auth_manager/middleware.rs`, the route list in
   `src/auth_manager/route_scopes.rs`). Routes with no feature of their own take their area's: `settings.view`
-  for `GET /v1/settings` and `/v1/config/*`, `dashboard.view` for the dashboard statistics, `surfaces.view`
+  for `GET /v1/settings` and `GET /v1/config/*`, `dashboard.view` for the dashboard statistics, `surfaces.view`
   for `/v1/trust-check/predefined-queries`; users, settings writes, backup and restore need the scope as well
   as the role. `/v1/token-info` and `/v1/permissions` answer every token. No scope reaches a caller's own
-  account routes (`/v1/profile`, `/v1/user-settings`, notifications), `/v1/terms/*`,
+  account routes (`/v1/profile`, `/v1/user-settings`, notifications), `GET /v1/terms/status`,
+  `POST /v1/terms/acceptances`,
   `/v1/identity/did-document` or `/v1/verify/<did>`: use a session or a full-role token there. A full-role
   token is not narrowed this way. For real least privilege, create the token as a
   lower-role user. By default only `administrator` has
