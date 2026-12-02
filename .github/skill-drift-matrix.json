@@ -406,6 +406,7 @@
         "src/identity/handlers/credentials.rs",
         "src/identity/handlers/deleted_surface_api_keys.rs",
         "src/identity/handlers/policy_definitions.rs",
+        "src/identity/handlers/surface_tenancy.rs",
         "src/identity/handlers/surfaces.rs",
         "src/identity/identity_hash.rs",
         "src/identity/provider_key_gate.rs",
