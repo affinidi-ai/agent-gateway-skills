@@ -175,7 +175,7 @@ fabric does not read problem+json's `detail`, so it prints such a body whole.
 | 502 | `{"error":"payment_unconfirmed","detail":"payment gateway returned unexpected status <n>"}` | agent-pay's payment surface answered neither 2xx nor 402 | [protocols.md](protocols.md) |
 | 502 | problem+json `Upstream response too large` | the upstream's answer is larger than `[a2a] max_body_size`, 10 MiB by default | [operations.md](operations.md) |
 | 502 | not problem+json | the upstream's own 502, relayed (inference) | debug the upstream |
-| 503 | problem+json `This Access Point is not available.`; MCP: JSON-RPC `-32603` | the Access Point is closed (`access_point.public: false`) and has no caller authentication, so it refuses every request, and `surfaces get` shows `access_point_status` `not_ready`; or an identity slot names an API key that is revoked, missing, in another tenant or unreadable, and only `serving_status` `not_serving` shows it, with each key's state in `api_key_references` (`access_point_status` stays `ready`) | [Saved but not serving](#saved-but-not-serving) |
+| 503 | problem+json `This Access Point is not available.`; MCP: JSON-RPC `-32603` | the Access Point is closed (`access_point.public: false`) and has no caller authentication, so it refuses every request, and `surfaces get` shows `access_point_status` `not_ready`; or an identity slot names an API key that is revoked, missing or unreadable, or, under `[credential_policy] tenant_credential_isolation = "enforce"`, another surface's, and only `serving_status` `not_serving` shows it, with each key's state in `api_key_references` (`access_point_status` stays `ready`) | [Saved but not serving](#saved-but-not-serving) |
 | 503 | `{"error":"payment_unavailable"}` | the surface's payment policy is a local x402 or MPP policy, which the gateway refuses to serve ([KI-61](known-issues.md)) | [protocols.md](protocols.md) |
 | 503 | problem+json with a send-failure text such as `Connection failed to target endpoint` | the endpoint contains `example.com`, `placeholder.` or `your-domain.com`, and the send failed | [surfaces.md](surfaces.md) |
 | 503 | problem+json `Service temporarily unavailable. Retry after ...` | the circuit breaker is open | [operations.md](operations.md) |
@@ -223,8 +223,8 @@ behaviour. Check these in order and stop at the first one that fails:
    no caller authentication, so every request gets 503 `This Access Point is not available.` Add caller
    authentication, or open it with `access_point.public: true` once the user confirms that anyone who can reach
    the listener may call it ([identity.md](identity.md)). The same 503 comes with `access_point_status` `ready`
-   when `serving_status` is `not_serving`: an identity slot names an API key that is revoked, missing, in
-   another tenant or unreadable, and `api_key_references` gives each key's state. Point the slot at an active
+   when `serving_status` is `not_serving`: an identity slot names an API key that is revoked, missing or
+   unreadable, or, under `enforce`, another surface's, and `api_key_references` gives each key's state. Point the slot at an active
    key (`NotReadyReason` in `src/source_auth/errors.rs`,
    `src/identity/provider_key_gate.rs`; [identity.md](identity.md)).
 4. **Surface-scoped reload error text.** Only for an active surface: the single reload does not

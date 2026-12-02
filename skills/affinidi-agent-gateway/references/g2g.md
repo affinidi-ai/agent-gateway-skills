@@ -223,7 +223,8 @@ gateway which mode a mediator runs. Pairing through one stops after each side mi
 the mediator's administrator admits them (`src/gateways/mediator_access.rs`, gateway `docs/FABRIC.md`). Use
 this instead of [Connect two gateways](#connect-two-gateways) when that recipe's `connection-points create`
 or `connect-via-oob` fails because the mediator refuses a DID; on a mediator that admits every DID, the pause
-ends at the first continue.
+ends at the first continue. This recipe is read from the source and not yet run on a live gateway: check each
+answer against the expected one before the next step.
 
 **Confirm with the user:** as for [Connect two gateways](#connect-two-gateways), the peer gets a secret that
 lets its gateway connect.

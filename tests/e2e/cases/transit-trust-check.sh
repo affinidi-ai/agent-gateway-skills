@@ -1,6 +1,6 @@
 # Adds a Trust Check to one Transit Point and takes it off again, following "Transit Point Trust Checks" in
-# skills/affinidi-agent-gateway/references/surfaces.md. setup() creates a surface with one Transit Point `orders`
-# and no Trust Check, and a Trust Registry record for the element to name. No registry answers here: the
+# skills/affinidi-agent-gateway/references/surfaces.md. setup() creates a surface with Transit Points `orders` and
+# `billing` and no Trust Check, and a Trust Registry record for the element to name. No registry answers here: the
 # record's invitation URL does not resolve, so the create answers 502 and keeps the record as `failed`, which is
 # enough for a surface save to reference it. The case checks the lists the gateway stores, not a check's result.
 # verify() checks that the Change adds the element to `orders` only, and that the Undo, which sends the marker,
@@ -18,7 +18,9 @@ setup() {
     prefix=$(jq -r '.channel_path_prefix[0].prefix' "$routing" | sed 's#/$##')
     start_target a2a
 
-    tr_name=$(unique tc-registry)
+    TR_NAME=$(unique tc-registry)
+    export TR_NAME
+    tr_name=$TR_NAME
     jq -n --arg name "$tr_name" \
         '{name: $name, description: "", oob_url: "https://trust-registry.invalid/oob?_oob=e30", did_method: "peer"}' \
         > "$E2E_CASE_DIR/setup-tr.json"
@@ -61,6 +63,11 @@ verify() {
 cleanup() {
     if [ -n "${SURFACE_ID:-}" ] && fab agent-gateway surfaces get "$SURFACE_ID" -o json > /dev/null 2>&1; then
         fab agent-gateway surfaces delete "$SURFACE_ID" > /dev/null
+    fi
+    # The create keeps the record even when it answers 502, so find it by name if setup never learned its id.
+    if [ -z "${TR_ID:-}" ] && [ -n "${TR_NAME:-}" ]; then
+        TR_ID=$(fab agent-gateway trust-registries list -o json \
+            | jq -r --arg name "$TR_NAME" '[(.items? // .)[] | select(.name == $name) | .id][0] // empty')
     fi
     if [ -n "${TR_ID:-}" ] && fab agent-gateway trust-registries get "$TR_ID" -o json > /dev/null 2>&1; then
         fab agent-gateway trust-registries delete "$TR_ID" > /dev/null

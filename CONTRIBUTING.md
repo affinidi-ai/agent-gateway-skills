@@ -197,7 +197,7 @@ clear the requests they recorded, and the servers start without `FABRIC_TOKEN`.
 Targets can run on loopback instead, against a gateway configured for testing to accept exact loopback URLs as
 OAuth endpoints. The gateway's
 [credential delegation document](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CREDENTIAL_DELEGATION.md#https-token-endpoints)
-says how a debug build admits listed loopback endpoints; list each `idp` URL below exactly. Without that
+says which test settings admit listed loopback endpoints; list each `idp` URL below exactly. Without that
 configuration, leave `E2E_LOOPBACK_TARGETS` unset so `--lan` uses the LAN address. Set
 `E2E_LOOPBACK_TARGETS` to comma-separated `KIND:PORT` entries, such as `idp:18101`: `start_target KIND --lan` then listens on `127.0.0.1` on the next port listed for that kind and exports
 `LAN_HOST=127.0.0.1`. The gateway must accept `http://127.0.0.1:PORT/authorize` and
