@@ -13,6 +13,9 @@ make_surface() {
     name=$(unique "$3")
     fab agent-gateway surfaces create --name "$name" --protocol "$1" --listen-address "$listen" --route "$prefix/$name" \
         --target-endpoint "$2" -o json > "$E2E_CASE_DIR/setup-$1.json"
+    # A new Access Point is closed; open it so the recipe's anonymous calls reach the policy.
+    fab agent-gateway surfaces update "$(jq -r .surface_id "$E2E_CASE_DIR/setup-$1.json")" \
+        --set access_point.public=true -o json > /dev/null
     jq -r .surface_id "$E2E_CASE_DIR/setup-$1.json"
 }
 

@@ -1,5 +1,5 @@
 {
-  "fabric_version": "0.1.2",
+  "fabric_version": "0.1.5",
   "format": 1,
   "global_options": [
     "allow-host-override",
@@ -10394,7 +10394,7 @@
             "commands": [
               {
                 "about": "List audit events, newest first.\n\nThe log records gateway traffic, such as delegation, policy decisions, trust checks, VP injection and payments, but not admin API calls (except revoking delegation tokens). Policy decisions, trust checks and VP injection are recorded only while audit_enabled and their category are both on.\n\nAn empty result can also mean the gateway couldn't read its log. Callers' email and name and each vp_jwt are redacted unless you pass --reveal.\n\nSee docs/OBSERVABILITY.md for details.",
-                "after_help": "Examples: Policy decisions and trust checks only: fabric agent-gateway audit list --category policy_decision,trust_check\n\nRequests denied at access points: fabric agent-gateway audit list --flow access_point --decision deny\n\nEvents that mention \"stripe\" anywhere, second page of 50: fabric agent-gateway audit list --filter stripe --limit 50 --page 2\n\nExport the whole log as JSON (redacted; add --reveal for the raw values): fabric agent-gateway audit list --all --output json > audit.json",
+                "after_help": "Examples: Policy decisions and trust checks only: fabric agent-gateway audit list --category policy_decision,trust_check\n\nRequests denied at access points, by a policy and by a policy error: fabric agent-gateway audit list --flow access_point --decision deny fabric agent-gateway audit list --flow access_point --decision error\n\nEvents that mention \"stripe\" anywhere, second page of 50: fabric agent-gateway audit list --filter stripe --limit 50 --page 2\n\nExport the whole log as JSON (redacted; add --reveal for the raw values): fabric agent-gateway audit list --all --output json > audit.json",
                 "arguments": [],
                 "commands": [],
                 "name": "list",
@@ -10476,16 +10476,18 @@
                       "gateway",
                       "surface",
                       "mcp_tool",
-                      "response"
+                      "response",
+                      "mcp_tool_list"
                     ],
                     "value": "<SCOPE>"
                   },
                   {
-                    "help": "Only policy decisions with this outcome; other events are dropped",
+                    "help": "Only policy decisions with this outcome; other events are dropped.",
                     "long": "decision",
                     "possible_values": [
                       "allow",
-                      "deny"
+                      "deny",
+                      "error"
                     ],
                     "value": "<DECISION>"
                   },

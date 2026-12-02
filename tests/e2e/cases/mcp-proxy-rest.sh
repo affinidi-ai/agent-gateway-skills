@@ -1,5 +1,6 @@
 # Exposes the e2e REST target as MCP tools through an MCP proxy and a proxy:// surface, following
-# the recipe in skills/affinidi-agent-gateway/references/proxies.md. The proxy base_url must not be
+# the recipe in skills/affinidi-agent-gateway/references/proxies.md. The new surface is opened with
+# access_point.public before it is called. The proxy base_url must not be
 # loopback, so the REST target listens on the LAN address.
 
 setup() {
@@ -22,15 +23,16 @@ verify() {
     expect_block 4 '"getForecast"'
     expect_json 5 'doc.get("status") == "active" and doc.get("endpoint", "").startswith("proxy://")' \
         "the surface targets the proxy"
-    expect_json 6 'doc.get("tools") and doc["tools"][0].get("tool_name") == "getForecast"' \
+    expect_json 6 'doc.get("access_point_status") == "ready"' "the opened surface is ready"
+    expect_json 7 'doc.get("tools") and doc["tools"][0].get("tool_name") == "getForecast"' \
         "the surface carries the per-tool policy"
-    expect_json 7 'doc["result"]["protocolVersion"] == "2024-11-05" and doc["result"]["serverInfo"]["name"] == env["PROXY_NAME"]' \
+    expect_json 8 'doc["result"]["protocolVersion"] == "2024-11-05" and doc["result"]["serverInfo"]["name"] == env["PROXY_NAME"]' \
         "initialize reports the proxy as the MCP server"
-    expect_block 7 '"name": ?"createAlert"'
-    expect_block 7 '"name": ?"getForecast"'
-    expect_json 8 'doc["result"]["isError"] is False and doc["result"]["content"]' "getForecast succeeds"
-    expect_block 8 '"code": ?-32000'
-    expect_block 8 'Access denied: insufficient permissions for this tool'
+    expect_block 8 '"name": ?"createAlert"'
+    expect_block 8 '"name": ?"getForecast"'
+    expect_json 9 'doc["result"]["isError"] is False and doc["result"]["content"]' "getForecast succeeds"
+    expect_block 9 '"code": ?-32000'
+    expect_block 9 'Access denied: insufficient permissions for this tool'
     target_requests REST_URL > "$E2E_CASE_DIR/rest-requests.json"
     case "$(json_get "$E2E_CASE_DIR/rest-requests.json" 'any(r["method"] == "GET" and r["path"] == "/forecast/paris" for r in doc)')" in
         True|true) pass "the REST target received GET /forecast/paris" ;;

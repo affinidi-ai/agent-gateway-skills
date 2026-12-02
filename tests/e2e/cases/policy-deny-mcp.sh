@@ -12,6 +12,8 @@ make_mcp_surface() {
     fab agent-gateway surfaces create --name "$name" --protocol mcp --listen-address "$listen" --route "$prefix/$name" \
         --target-endpoint "$MCP_URL/mcp" -o json > "$E2E_CASE_DIR/setup-surface.json"
     SURFACE_ID=$(jq -r .surface_id "$E2E_CASE_DIR/setup-surface.json")
+    # A new Access Point is closed; open it so the recipe's anonymous calls reach the policy.
+    fab agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json > /dev/null
     SURFACE_URL="$listen$prefix/$name"
     export SURFACE_ID SURFACE_URL
 }

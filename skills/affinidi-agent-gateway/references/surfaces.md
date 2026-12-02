@@ -1,6 +1,6 @@
 # Agent Surfaces
 
-Read this before you create, change, disable or delete an Agent Surface, and when a surface answers 404, dashboard
+Read this before you create, change, disable or delete an Agent Surface, and when a surface answers 404, 503, dashboard
 HTML or a variant error. It also covers Transit Points (the managed agent's outbound calls) and where each
 feature lands in the surface document. Every command here is in [commands.md](commands.md).
 
@@ -26,15 +26,40 @@ A surface is one JSON document with two required parts:
   (`a2a`, `ap2`, `mcp` or `didcomm`, lowercase);
 - the **target**: `endpoint`, the managed agent's URL; policies, networking and the rest are optional.
 
-Optional parts: `transit` ([Transit Points](#transit-points)), `variants` ([Variants](#variants)), `identity_slots`
-and `outbound_credentials`. `status` is `active` (the default), `disabled` or `deleted`; only `active` surfaces are
-loaded on reload. Unknown keys, such as a typo or a dashboard-only key, fail the save at
-the top level and in `access_point` and `target`. Inside `transit`, `transit.points[]` and `target.auth` they are
-dropped without an error, so read the saved document back. The save runs many validators. It refuses with 400 a
-route that ends like a public discovery path, such as `/discovery`, `/agent.json` or `/agent-card.json`:
-`route '<r>' matches an always-public discovery path`. It never tests that the listen address maps to a listener
-or that the route sits under a prefix, and it accepts private and loopback targets, so review target URLs
-yourself.
+Optional parts: `transit` ([Transit Points](#transit-points)), `variants` ([Variants](#variants)), `identity_slots`,
+`outbound_credentials` and `browser_origins` (up to 20 exact `https` origins whose browser pages may call this
+surface; `[]` clears the list, and a PUT that leaves it out keeps it). `status` is `active` (the default),
+`disabled` or `deleted`; only `active` surfaces are loaded on reload. Unknown keys, such as a typo or a
+dashboard-only key, fail the save at the top level and in `access_point` and `target`. Inside `transit`,
+`transit.points[]` and `target.auth` they are dropped without an error, so read the saved document back.
+
+**A new Access Point is closed.** `surfaces create` stores `access_point.public: false`, so the surface admits only
+callers that its caller authentication verifies ([identity.md](identity.md)), and refuses a missing or invalid
+credential with 401 before any policy. Until it has a caller authentication method (or, on MCP,
+`mcp_http.authorization`), the save answers with a `Warning` header `This Access Point is not ready for external
+access. …` and every request, discovery reads included, gets 503 `This Access Point is not available.` (a JSON-RPC
+`-32603` error on MCP). Every surface response carries a read-only `access_point_status`: `ready`, or `not_ready`
+while that holds. `access_point.public: true` opens the surface to callers without credentials, and a failed
+credential then goes on to policy as `input.source_auth.method == "failed"`. A surface stored without `public`
+(older, or edited by hand) keeps serving callers without credentials, but refuses a failed credential with 401 when
+it has caller authentication (`AccessPointStatus` and `apply_public_access` in `src/config/agent_surface.rs`,
+`access_point_unavailable` in `src/source_auth/errors.rs`).
+
+The save runs many validators. It refuses with 400:
+
+- a route that ends like a public discovery path, such as `/discovery`, `/agent.json` or `/agent-card.json`:
+  `route '<r>' matches an always-public discovery path`;
+- a route that is not a plain path, such as one with `$`, `%` or an empty, `.` or `..` segment:
+  `access_point.route '<r>' must be a plain path: …`;
+- a new or changed route that no surface prefix serves: `access_point.route '<r>' is not served by any surface
+  prefix, so callers cannot reach the surface. Choose a route under one of: <prefixes>.`, or `… is served by
+  <entry>, so callers cannot reach the surface there.` when another `gateway.json` entry owns the path
+  (`check_route_against` in `src/config/route_claims.rs`). A route an active surface already had is not checked
+  again.
+
+A route is stored without a trailing `/`, and two routes that differ only by one are the same route. The save never
+tests that the listen address maps to a listener, and it accepts private and loopback targets, so review target
+URLs yourself.
 
 Pick the target scheme by what sits behind the surface:
 
@@ -60,6 +85,7 @@ The docs, the surface document and the code name the same things differently:
 | Surface Variant | an entry in `variants` | virtual channel, selected by a variant alias (`input.channel.variant_alias`) |
 | Channel Route (the dashboard's Entry point URL) | `listen_address` plus `route` | a route under a channel prefix (`channel_path_prefix`) |
 | Caller Context | `access_point.caller_authentication` | source auth: `input.source_auth` |
+| Public access | `access_point.public` | a closed Access Point is `public: false` |
 
 The other dashboard elements map to the keys in [Feature placements](#feature-placements). The **A2A Protocol**
 section of an A2A Access Point is `access_point.a2a`: the versions the surface accepts and how much of a request
@@ -68,31 +94,34 @@ it checks ([protocols.md](protocols.md#a2a-surface-settings)).
 ## Before you create
 
 Run `fabric agent-gateway runtime show surface-routing -o json` and `fabric agent-gateway surfaces list -o json` first, and copy values from
-them, never from docs or memory. The routing view has five fields:
+them, never from docs or memory. The routing view has these fields:
 
 | Field | What it is | What you do with it |
 | --- | --- | --- |
 | `available_listen_addresses` | External URLs of the inbound listeners | Copy one verbatim into `access_point.listen_address` |
 | `available_outbound_listen_addresses` | External URLs of the outbound listeners | Copy one into `transit.outbound_listen_address` |
 | `channel_path_prefix` | List of `{id, name, prefix}` | Start every `route` with one `prefix` |
+| `outbound_channel_path_prefix` | The same prefixes under `/outbound` | Start a Transit Point `listen_path` with one ([Transit Points](#transit-points)) |
+| `shared_hostname_outbound_addresses` | Outbound addresses that share an inbound listener's hostname | There, a `listen_path` must start with `/outbound` |
 | `mcp_proxy_path_prefix` | Prefixes for MCP proxies | Not a surface route |
 | `oauth_callback_route` | Delegation callback base path | [credentials.md](credentials.md) |
 
-The rules the save does not check:
+The rules:
 
 - **The listen address must equal a listener's external URL**, compared with `http://` or `https://` stripped. The
-  save accepts any non-empty value, and the failed apply falls back to a full reload that rebinds every listener,
-  so a mis-addressed save is not free on a shared gateway; the surface is then skipped
-  with only a log line. The `--listen-address` default `0.0.0.0:8080` matches no listener in the example
-  configuration.
+  save accepts any non-empty value, and the failed apply falls back to a full reload of every surface; the surface
+  is then skipped with only a log line. The `--listen-address` default `0.0.0.0:8080` matches no listener in the
+  example configuration.
 - **The route must start with a channel prefix.** Only `<prefix>` and `<prefix>/…` are routed to surfaces, plus
-  `<prefix>/…` of any `type: proxy` entry in `routes`, which the routing view does not show. Any other path falls
-  through to the other `routes` entries, then the static fallback (the dashboard in the example configuration). The
-  `--route` default is `/` plus a URL-safe form of the name (`Sales Agent` gives `/sales-agent`), with no prefix.
+  `<prefix>/…` of any `type: proxy` entry in `routes`, which the routing view does not show. The save refuses any
+  other new route with 400. The `--route` default is `/` plus a URL-safe form of the name (`Sales Agent` gives
+  `/sales-agent`), with no prefix, so pass `--route`.
 - **Longest route wins.** Routes in a prefix are tried longest first; a route of `/` matches every path.
 - **One route per listener.** Two active surfaces on the same listener port and route are refused with
-  `access_point.route '<r>' on <listener> is already in use by surface '<name>'`. A disabled surface reserves no
-  route.
+  `access_point.route '<r>' on <listener> is already in use by surface '<name>' — …`. A disabled surface reserves
+  no route.
+- **A new Access Point is closed.** Open it, or give it caller authentication, before callers use it
+  ([The model](#the-model)).
 - **No placeholder targets.** A target host that does not resolve from the gateway gets 403
   `Request blocked by egress policy`. For an endpoint containing `example.com`, `placeholder.` or `your-domain.com`,
   any other send failure is 503 instead of 502, with that failure's text. The `uses a placeholder domain` text
@@ -119,10 +148,31 @@ LISTEN_ADDRESS="$(jq -r --arg gw "${GATEWAY%/}" '.available_listen_addresses | (
 PREFIX="$(jq -r '.channel_path_prefix[0].prefix' routing.json)"
 fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol a2a --listen-address "$LISTEN_ADDRESS" \
   --route "$PREFIX/$SURFACE_NAME" --target-endpoint "$UPSTREAM_URL" -o json > surface.json
-jq '{surface_id, status, route: .access_point.route}' surface.json
+jq '{surface_id, status, route: .access_point.route, access_point_status}' surface.json
 jq -r '.access_point.listen_address + .access_point.route | if test("^https?://") then . else "http://" + . end' \
   surface.json > surface-url.txt
 ```
+
+The new surface is closed and has no caller authentication, so `access_point_status` is `not_ready` and every
+request, the agent card included, gets 503:
+
+<!-- e2e: quickstart-a2a -->
+```bash
+curl -sS -w '\nHTTP %{http_code}\n' "$(cat surface-url.txt)/.well-known/agent-card.json"
+```
+
+**Open it**, or give it caller authentication instead ([identity.md](identity.md)). **Confirm with the user:**
+anyone who can reach the listener can call this surface.
+
+<!-- e2e: quickstart-a2a -->
+```bash
+SURFACE_ID="$(jq -r .surface_id surface.json)"
+fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json \
+  | jq '{surface_id, access_point_status}'
+```
+
+`--set` is a merge patch; with `--file`, put `"public": true` in `access_point` instead. Expect
+`access_point_status` `ready`.
 
 **Verify.** A 201 means stored, not serving. Fetch the card through the gateway, then send
 one message. The gateway answers the card request itself: it fetches `<target.endpoint>/.well-known/agent-card.json`
@@ -140,9 +190,10 @@ Expect the card with the gateway's URL, then the agent's JSON-RPC `result`. Wire
 identity extension: [protocols.md](protocols.md). **Undo.** **Confirm with the user:** the delete runs at once and the route stops serving
 ([KI-34](known-issues.md)). `fabric agent-gateway surfaces delete <surface_id>`.
 
-**If it fails.** 404 `No route configured for path`: [Why a saved surface is not
-serving](#why-a-saved-surface-is-not-serving). Dashboard HTML, or 405 on a POST (inference): the route is outside
-every prefix. 422 `Request protocol … does not match access point protocol`: an MCP body
+**If it fails.** 404 `No surface is served at <path>`: [Why a saved surface is not
+serving](#why-a-saved-surface-is-not-serving). 503 `This Access Point is not available.`: the surface is still
+closed with no caller authentication. 400 `… is not served by any surface prefix`: put the route under a prefix
+from the routing view. 422 `Request protocol … does not match access point protocol`: an MCP body
 on an A2A surface or the reverse. 502: the gateway cannot reach `UPSTREAM_URL`; 403
 `Request blocked by egress policy`: its host does not resolve from the gateway. Next: [identity.md](identity.md), [credentials.md](credentials.md).
 
@@ -274,8 +325,11 @@ as `update`, need `surfaces.view` to read the surface, and take `--dry-run`.
   whole-list or whole-surface write can lose a concurrent edit ([KI-32](known-issues.md)).
 - fabric refuses the mask `<hidden; pass --reveal to show>` in `--file`, `-` and `--data` bodies; `--set` and
   `add-feature --json` values are not checked. Edit a fresh document and set secret references, not values.
-- `create` skips the caller-auth and workload-binding validators that `update` runs. After creating from a file,
-  re-save with `update` so every validator runs.
+- `create` skips the workload-binding validator that `update` runs (`create_surface` and
+  `validate_and_save_surface` in `src/identity/handlers/surfaces.rs`). After creating from a file with a workload
+  binding, re-save with `update` so every validator runs.
+- A PUT or merge patch that leaves `access_point.public` out keeps the stored value. The read-only
+  `access_point_status` in a document you send back is dropped.
 - `fabric agent-gateway api patch /v1/surfaces/<id>` sends a JSON Merge Patch without the checks `update` runs on
   your machine. Use `update --set`.
 - A serde error naming a field is an unknown key. The stored name of the dashboard's agent identity setting is
@@ -292,24 +346,34 @@ the runtime applied it. A reload never compiles a surface's policies; a save and
 `fabric agent-gateway surfaces get "$SURFACE_ID" -o json > before.json`. **Change.**
 
 - Disable: set `"status": "disabled"` and update. The surface stays stored but leaves the runtime, so its route
-  answers 404 `No route configured for path`, not the 503 the docs describe (inference from source).
+  answers 404 `No surface is served at <path>`, not the 503 the docs describe (`no_route_response` in
+  `src/proxy/handler.rs`).
 - Delete: `fabric agent-gateway surfaces delete "$SURFACE_ID"`. No prompt, no soft delete
-  ([KI-34](known-issues.md)). fabric prints `Deleted surface '<id>'`; with `-o json` it prints the gateway's
+  ([KI-34](known-issues.md)). It also revokes the surface's API keys for good, so callers using them are refused
+  even after you recreate the surface; when a key could not be revoked, the answer carries an
+  `api_keys_left_active` warning. fabric prints `Deleted surface '<id>'`; with `-o json` it prints the gateway's
   answer, `{"success":true,"message":"Surface '<id>' deleted"}`.
 
-Disabling, and any save of a surface with variants or Transit Points, runs a full in-process reload that rebinds
-every listener; expect a brief connection-refused window ([operations.md](operations.md)).
+Disabling, and any save of a surface with variants or Transit Points, runs a full in-process reload. The listeners
+stay bound: a reload swaps new routes into them and binds a port again only when its addresses or TLS setting in
+`gateway.json` change (`full_reload_after_surface_change` in `src/identity/handlers/surfaces.rs`).
 
-**Verify.** The route answers 404 `No route configured for path`; after a delete, `fabric agent-gateway surfaces get` fails with
+**Verify.** The route answers 404 `No surface is served at <path>`; after a delete, `fabric agent-gateway surfaces get` fails with
 `surface not found: no surface has the ID or name '<id>'`. **Undo.** Disabled: set `"status": "active"` and update. Deleted:
-`fabric agent-gateway surfaces create --file before.json`, which keeps the `surface_id` from the file.
+`fabric agent-gateway surfaces create --file before.json`, which keeps the `surface_id` from the file. While the
+deleted surface's API key records remain, that create gets 400 `Surface ID '<id>' is not available`; drop
+`surface_id` from the file to create it under a new ID, then issue new keys ([identity.md](identity.md)).
 
 ## Why a saved surface is not serving
 
-A surface can be stored and active and still get 404. Check in this order:
+A surface can be stored and active and still get 404 or 503. Check in this order:
 
-1. **The answer.** 404 `application/problem+json` `No route configured for path: <path>` means no surface matched.
-   Dashboard HTML, or 405 on a POST (inference), means the path is outside every prefix.
+1. **The answer.** 404 `application/problem+json` with `"code": "no_route"` and `No surface is served at <path>.
+   Check the entry point URL, and that the surface is saved and enabled.` means no surface matched; the body is the
+   same for a disabled, deleted or unknown surface (`no_route_response` in `src/proxy/handler.rs`). Dashboard HTML,
+   or 405 on a POST (inference), means the path is outside every prefix: a surface saved before the gateway
+   checked routes, or a mistyped URL. 503 `This Access Point is not available.` means the surface matched but is
+   closed with no caller authentication ([The model](#the-model)).
 2. **The listen address** equals an `available_listen_addresses` entry, scheme aside.
 3. **The route** starts with a `channel_path_prefix` value, and no route on the same prefix that is longer than it catches the path first.
 4. **The status.** A `disabled` surface gets the same 404. Never run
@@ -318,11 +382,11 @@ A surface can be stored and active and still get 404. Check in this order:
 5. **The runtime's own answer.** For an active surface, `fabric agent-gateway runtime reload --surface <id>` reloads that one
    surface and reports the mapping error the save hid: `Could not map channel listen_address to internal port: <addr>`.
    An unknown ID gets a 500 that fabric rewords as not found ([KI-43](known-issues.md)). Never
-   run a bare `fabric agent-gateway runtime reload` for this: it rebinds every listener ([KI-35](known-issues.md)).
+   run a bare `fabric agent-gateway runtime reload` for this: it reloads every surface on the gateway ([KI-35](known-issues.md)).
 
 **Worked example.** Store a surface with the flag default listen address, see the 404, let the runtime name the
-cause, fix it. **Confirm with the user:** the first save cannot apply the surface, so it runs a full in-process reload
-that rebinds every listener. Run it only on a gateway nobody else is using.
+cause, fix it. **Confirm with the user:** the first save cannot apply the surface, so it runs a full in-process
+reload of every surface. Run it only on a gateway nobody else is using.
 `UPSTREAM_URL` is your MCP server's URL.
 
 <!-- e2e: route-not-serving -->
@@ -347,19 +411,34 @@ curl -sS -w '\nHTTP %{http_code} %{content_type}\n' "$BASE$(jq -r .access_point.
 fabric agent-gateway runtime reload --surface "$(jq -r .surface_id surface.json)"
 ```
 
+The fix sets the listen address and, because the new surface is closed, opens it. **Confirm with the user:**
+anyone who can reach the listener can call this surface.
+
 <!-- e2e: route-not-serving -->
 ```bash
 SURFACE_ID="$(jq -r .surface_id surface.json)"
 LISTEN_ADDRESS="$(jq -r --arg gw "${GATEWAY%/}" '.available_listen_addresses | (map(select(. == $gw)) + .)[0]' routing.json)"
 fabric agent-gateway surfaces get "$SURFACE_ID" -o json > before.json
-jq --arg listen "$LISTEN_ADDRESS" '.access_point.listen_address = $listen' before.json > fixed.json
-fabric agent-gateway surfaces update "$SURFACE_ID" --file fixed.json -o json | jq '{surface_id, listen_address: .access_point.listen_address}'
+jq --arg listen "$LISTEN_ADDRESS" '.access_point.listen_address = $listen | .access_point.public = true' before.json > fixed.json
+fabric agent-gateway surfaces update "$SURFACE_ID" --file fixed.json -o json \
+  | jq '{surface_id, listen_address: .access_point.listen_address, access_point_status}'
 curl -sS -w '\nHTTP %{http_code}\n' "$LISTEN_ADDRESS$(jq -r .access_point.route fixed.json)" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
 Expect 404 problem+json, then the mapping error from the reload, then 200 with the upstream's tools.
+
+A route outside every prefix is refused at the save, so it never reaches this state. This create puts the route
+at the root, outside the prefixes, and gets 400 naming the prefixes to use instead:
+
+<!-- e2e: route-not-serving expect-fail -->
+```bash
+OUTSIDE_NAME="${SURFACE_NAME:-orders-mcp}-outside"
+fabric agent-gateway surfaces create --name "$OUTSIDE_NAME" --protocol mcp \
+  --listen-address "$(jq -r '.available_listen_addresses[0]' routing.json)" \
+  --route "/$OUTSIDE_NAME" --target-endpoint "${UPSTREAM_URL:?set UPSTREAM_URL}" -o json
+```
 
 ## Variants
 
@@ -370,13 +449,15 @@ route under a prefix.
 | Request | Surface without variants | Surface with variants |
 | --- | --- | --- |
 | no alias | base surface | the `default_variant_id` variant; the base surface when that is unset |
-| known alias | alias ignored, base surface | that variant; 503 `Virtual channel variant '<a>' is disabled` if disabled |
-| unknown alias | alias ignored, base surface | 400 `Virtual channel alias '<a>' not found for this channel` |
+| known alias | none: 404 | that variant; 404 if it is disabled |
+| unknown alias | 404 | 404 |
 
-On a surface without variants, a `2026-07-28` MCP request ([protocols.md](protocols.md)) that names an alias
-gets 404 with JSON-RPC `-32603` `MCP surface variant is unavailable` instead, and one without an alias gets 503
-with the same error when the surface sets `default_variant_id` (`VariantResolveError` in
-`src/config/agent_surface_variants.rs`).
+Every refusal is the same 404 `No surface variant is served at this URL`; a `default_variant_id` that names no
+variant gets 500 `Surface variant configuration error`, and a save that sets one is refused with 400. This holds on
+the Access Point, the Transit Point and Fabric receive, for every MCP version; an MCP request gets JSON-RPC
+`-32603` with its own `id`. The audit records it as `request_rejected` with the reason `unknown_variant`,
+`variant_disabled` or `misconfigured_default` (`select_variant` in `src/config/agent_surface_variants.rs`,
+`refuse_routing` in `src/audit/request_events.rs`).
 
 Variants have no fabric commands; use `fabric agent-gateway api`:
 
@@ -392,11 +473,11 @@ Variants have no fabric commands; use `fabric agent-gateway api`:
   become the default. PUT keeps the fields you leave out and replaces `overrides` whole.
 - The API refuses to delete the only variant or the default one. To drop the last one,
   update the surface with `"variants": []` and no `default_variant_id`.
-- Never disable the default variant. Nothing stops you, and every alias-less call then gets 503
+- Never disable the default variant. Nothing stops you, and every alias-less call then gets 404
   ([KI-31](known-issues.md)). Promote another variant first.
 
 **Worked example: a beta upstream.** **Confirm with the user:** callers who use `$beta` reach a different agent,
-and every variant write here, the undo included, runs a full in-process reload that rebinds every listener.
+and every variant write here, the undo included, runs a full in-process reload of every surface.
 Run it only on a gateway nobody else is using.
 `UPSTREAM_URL` is the current A2A agent, `BETA_UPSTREAM_URL` the beta one. The first block creates the starting
 surface; for an existing one, write its `get -o json` to `surface.json` instead.
@@ -411,6 +492,15 @@ fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol a2a --lis
   --route "$(jq -r '.channel_path_prefix[0].prefix' routing.json)/$SURFACE_NAME" --target-endpoint "$UPSTREAM_URL" \
   -o json > surface.json
 jq '{surface_id, route: .access_point.route}' surface.json
+```
+
+Open the new surface, which is closed ([The model](#the-model)). **Confirm with the user:** anyone who can reach
+the listener can call this surface and each of its variants.
+
+<!-- e2e: variant-a2a -->
+```bash
+fabric agent-gateway surfaces update "$(jq -r .surface_id surface.json)" --set access_point.public=true -o json \
+  | jq '{surface_id, access_point_status}'
 ```
 
 <!-- e2e: variant-a2a -->
@@ -437,8 +527,8 @@ for alias in '$beta' '' '$nope'; do
 done
 ```
 
-Expect the beta agent to answer `$beta`, the current agent the alias-less call, and 400 `Virtual channel alias
-'nope' not found for this channel` for `$nope`. **Undo.** `fabric agent-gateway surfaces update "$SURFACE_ID" --file before.json`
+Expect the beta agent to answer `$beta`, the current agent the alias-less call, and 404 `No surface variant is
+served at this URL` for `$nope`. **Undo.** `fabric agent-gateway surfaces update "$SURFACE_ID" --file before.json`
 (the variant DELETE refuses the only variant). Per-variant policies: [policies.md](policies.md).
 
 ## Transit Points
@@ -448,37 +538,52 @@ gateway's policy, limits and credentials also cover that call. TPs live in `tran
 
 - **URL.** The managed agent calls `<outbound-listen-address>/outbound<route>/<tp-alias>[/<rest>]`, or
   `/outbound<route>$<variant>/<tp-alias>[/<rest>]` (`%24` accepted for `$`) for one of the surface's variants. A
-  call through a disabled variant is served by the base surface, except a `2026-07-28` MCP request
-  ([protocols.md](protocols.md)), which gets 503 `MCP Transit Point variant is unavailable`. A TP with a
-  `listen_path` is also served at `<listen_path>` and `<listen_path>$<variant>`. The prefix is `/outbound`. The
-  docs say `/outgoing`, which no route serves, and so does the gateway's own rewrite of an agent card fetched
-  through a TP without a `listen_path` (`build_transit_point_proxy_endpoint` in `src/a2a/url_rewriter.rs`), so an
-  agent that follows that card gets 404 (inference). Only configured aliases have routes, so a wrong alias gets
-  a plain 404 (inference).
+  call through a disabled or unknown variant gets 404 ([Variants](#variants)). A TP with a `listen_path` is also
+  served at `<listen_path>` and `<listen_path>$<variant>`. The prefix is `/outbound`; the docs say `/outgoing`,
+  which no route serves. An agent card fetched through a TP without a `listen_path` is rewritten to name the
+  `/outbound<route>/<alias>` route (`src/a2a/url_rewriter.rs`). A path no enabled TP serves, a wrong alias
+  included, gets 404 problem+json `"code": "no_route"`, `No Transit Point is served at this path. …`
+  (`no_transit_point_response` in `src/protocols/mod.rs`).
+- **`listen_path`.** It must sit under a prefix from `outbound_channel_path_prefix` in the routing view, or under
+  a `channel_path_prefix` prefix on an outbound address of its own, with a segment of its own after the prefix.
+  On an address listed in `shared_hostname_outbound_addresses` only the `/outbound` form is reachable. A save that
+  introduces another path gets 400 with the code `listen_path_not_a_channel_prefix`, `listen_path_is_outbound_prefix`,
+  `listen_path_invalid` or `listen_path_not_served`; a path a stored TP already has keeps saving.
 - **Listener.** A TP is served only on an outbound listener, at its own `listen_address` or else
   `transit.outbound_listen_address`. Otherwise it is skipped with the log line
   `has no resolvable outbound listen address - skipping`.
 - **Shared hostname.** When an outbound listener has an external URL with the same hostname as an inbound
   listener's, whatever the ports, that inbound listener also serves `/outbound` and `/outbound/…` and forwards
   them, `X-Transit-Token` included, to the outbound listener. One reverse-proxy hostname then reaches both, and so
-  does anyone who can reach the inbound listener. An outbound listener that does not answer gives an empty 502.
-  The inbound listener logs this when it starts:
+  does anyone who can reach the inbound listener. A body declared over `a2a.max_body_size` gets 413 there before
+  it is read. An outbound listener that does not answer gives an empty 502. The inbound listener logs this when
+  it starts:
   `Shared-domain detected: registering outbound transit-point proxy on inbound listener -> outbound listener`.
 - **Token.** On the inbound leg the gateway adds `X-Transit-Token` to each request it forwards to the managed agent,
-  which copies it onto its outbound call: an HS256 JWT valid for 300 seconds for every TP alias of the surface.
-  Without it the call gets 401 problem+json
-  `Transit token missing or invalid: missing X-Transit-Token header`. A `GET` of a discovery path, such as one
-  ending in `/.well-known/agent-card.json`, needs no token, and `require_transit_token: false` on the TP turns
-  the check off. The token is not authentication: anyone who knows the gateway's
-  `did.domain` can mint one ([KI-08](known-issues.md)). Keep the outbound listener off public networks, and give
-  it a hostname that no inbound listener uses.
+  which copies it onto its outbound call: an HS256 JWT for every TP alias of the surface, signed with a random key
+  the gateway keeps in its key storage and names in the `kid` header (`src/proxy/transit_token.rs`). It lives
+  `transit.transit_token_lifetime_secs`, 300 seconds by default, from 30 up to the appliance ceiling
+  `transit_token_max_lifetime_secs` in `gateway.json` (300 unless set, at most 900), with 5 seconds of clock
+  allowance. Without a valid token the call gets 401 problem+json `Transit token missing or invalid`; why is only
+  in the log. A `GET` or `HEAD` of a discovery document directly below the TP (`.well-known/agent-card.json`,
+  `agent.json`, `discovery` and the like) needs the token too, and passes the TP's policies and Trust Checks; it
+  reaches the target without a caller credential (`is_transit_discovery_request` in `src/proxy/paths.rs`).
+  Keep the outbound listener off public networks, and give it a hostname that no inbound listener uses.
+- **Callers without a token.** A TP can authenticate its own callers with `source_auth` (`api_key` or
+  `api_key_provider` from a header, `jwt_bearer` with an audience, or `mtls`), refused with 401 before anything is
+  forwarded ([identity.md](identity.md)). `require_transit_token: false` with neither `source_auth` nor
+  `mcp_http.authorization` needs `allow_unauthenticated_callers: true`, or the save gets 400 `Transit Point
+  '<alias>' authenticates no caller: …`; a TP stored that way answers 503 until fixed.
 
 | TP field | Rule |
 | --- | --- |
 | `alias` | Required, `^[a-z][a-z0-9-]{0,62}$`, unique per surface; the API does not derive it from `name` |
-| `target_endpoint` | Required: the destination URL |
+| `target_endpoint` | Required: the destination URL; `proxy://<mcp-proxy-id>` reaches an MCP proxy ([proxies.md](proxies.md)) |
 | `protocol` | `a2a` (default), `ap2`, `mcp` or `http`; a request of another protocol gets 422 |
-| `require_transit_token` | Default `true`. Other optional fields include `name`, `listen_address`, `listen_path`, `agent_card_path`, `target_auth`, `policy`, `response_policy`, `networking`, `rate_limit`, `mcp_tool_gating`, `payment_policy` and `transit_credentials` |
+| `require_transit_token` | Default `true` |
+| `per_caller_rate_limit` | `requests`, `window_secs`, optional `burst`: one bucket per caller the token or `source_auth` names; a refusal is 429 with `Retry-After` |
+| `trust_check_list` | This TP's own Trust Checks ([Transit Point Trust Checks](#transit-point-trust-checks)) |
+| Other optional fields | `name`, `listen_address`, `listen_path`, `agent_card_path`, `target_auth`, `policy`, `response_policy`, `networking`, `rate_limit`, `mcp_tool_gating`, `payment_policy`, `source_auth`, `allow_unauthenticated_callers` and `transit_credentials` |
 
 **Add or remove one TP** on a saved surface:
 `fabric agent-gateway surfaces add-transit-point "$SURFACE_ID" --alias orders --endpoint "$DOWNSTREAM_URL"` sets
@@ -490,16 +595,44 @@ and one the surface already has; `remove-transit-point` lists the TPs there are 
 whole `transit.points` list ([KI-32](known-issues.md)) and take `--dry-run`. **Confirm with the user:** a save
 that leaves the surface with any TP runs a full reload.
 
-`transit_token_mode`, `transit.transit_policy`, `sign_requests` and `transit.source_auth` are stored but not
-enforced ([KI-20](known-issues.md)). The one effect of `transit.source_auth` is a failure: every call to an MCP TP
-that sets `mcp_http.authorization` gets an empty 503. Outbound policy goes in `transit.opa_policy_definition_id`
-(every TP) or per TP with
+`transit.transit_policy` is stored but not enforced, and `sign_requests` has no effect; a save that stores it as
+`false` warns ([KI-20](known-issues.md)). The save refuses `transit_token_mode: reference`, and refuses
+`transit.source_auth` with `transit.source_auth is not enforced, so a surface that sets it has every Transit Point
+request refused; remove it, and set source_auth on each Transit Point instead`; a surface stored with it answers
+503 on every TP. Outbound policy goes in `transit.opa_policy_definition_id` (every TP) or per TP with
 `fabric agent-gateway surfaces add-feature <id> policy --transit-point <alias> --policy-id <policy-id>`; a deny is
-403 `Request blocked by surface policy`. There is no per-TP Trust Check list: `add-feature trust-check --edge ma-tp`
-appends to `target.trust_check_list`, which applies to every TP, and fabric refuses `trust-check --transit-point`.
-Delegation through a TP: [credentials.md](credentials.md).
+403 `Request blocked by surface policy`, followed by `: <deny_reason>` when the TP's own policy sets one. A variant's
+TP runs the gating and policies of the surface's TP with the same alias, and a save that sets others on it is
+refused. Delegation through a TP: [credentials.md](credentials.md).
 
-**Worked example: an MCP agent that calls an A2A agent.** **Confirm with the user:** the save runs a full reload.
+### Transit Point Trust Checks
+
+Each TP has its own `trust_check_list`, and a call runs only the checks of the TP it goes through.
+`target.trust_check_list` runs only for an `a2a-proxy://` or `fabric://` target. A surface stored with one shared
+list has it copied onto every TP when it first loads. Write the new shape with `"trust_check_split": true` in the
+document: a write without it that changes a target or TP list on a surface whose TPs hold lists gets 400
+(`trust_check_split` on `AgentSurface` in `src/config/agent_surface.rs`). fabric's
+`add-feature trust-check --edge ma-tp` still writes `target.trust_check_list` ([KI-60](known-issues.md)), and fabric refuses
+`trust-check --transit-point`, so edit the TP's list in the whole document. **Confirm with the user:** calls
+through that TP are checked from the next call, and a check that fails can refuse them.
+
+```bash
+fabric agent-gateway surfaces get "$SURFACE_ID" -o json > before.json
+jq --argjson check "$(cat trust-check.json)" '.trust_check_split = true
+  | (.transit.points[] | select(.alias == "orders") | .trust_check_list) += [$check]' before.json > after.json
+fabric agent-gateway surfaces update "$SURFACE_ID" --file after.json -o json \
+  | jq '[.transit.points[] | {alias, checks: (.trust_check_list | length)}]'
+```
+
+`trust-check.json` holds one Trust Check element ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)). An element
+with `"subject": "managed_agent"`, allowed only in a TP's list, asks the registry about the managed agent calling out instead of the destination, and its
+result is `input.trust_check_results.managed_agent` (`TrustCheckSubject` in
+`src/trust_registry_verification/trust_check_element.rs`). **If it fails:** 400 that names `trust_check_split`
+means the document left the marker out. **Undo.** `fabric agent-gateway surfaces update "$SURFACE_ID"
+--file before.json`.
+
+**Worked example: an MCP agent that calls an A2A agent.** **Confirm with the user:** the save runs a full reload,
+and the surface is created open (`"public": true`), so anyone who can reach the listener can call it.
 `UPSTREAM_URL` is the managed MCP agent, `DOWNSTREAM_URL` the A2A agent it calls, and
 `OUTBOUND_ADDRESS` an outbound listen address the managed agent can reach (default: the first).
 
@@ -514,14 +647,15 @@ jq -n --arg name "$SURFACE_NAME" --arg route "$(jq -r '.channel_path_prefix[0].p
   --arg listen "$(jq -r --arg gw "${GATEWAY%/}" '.available_listen_addresses | (map(select(. == $gw)) + .)[0]' routing.json)" \
   --arg target "$UPSTREAM_URL" --arg outbound "${OUTBOUND_ADDRESS:?no outbound listener in the routing view}" \
   --arg downstream "$DOWNSTREAM_URL" '{name: $name, target: {endpoint: $target},
-    access_point: {listen_address: $listen, route: $route, protocol: "mcp"},
+    access_point: {listen_address: $listen, route: $route, protocol: "mcp", public: true},
     transit: {outbound_listen_address: $outbound,
       points: [{alias: "orders", name: "Orders agent", target_endpoint: $downstream, protocol: "a2a"}]}}' > new-surface.json
 fabric agent-gateway surfaces create --file new-surface.json -o json > surface.json
 jq '{surface_id, points: [.transit.points[] | {alias, protocol, require_transit_token}]}' surface.json
 ```
 
-Send one inbound call; the managed agent receives it with `X-Transit-Token`. Then call the TP without the token:
+Send one inbound call; the managed agent receives it with `X-Transit-Token`. Then call the TP without the token,
+and fetch the destination's agent card through it without the token:
 
 <!-- e2e: transit-a2a -->
 ```bash
@@ -532,11 +666,11 @@ curl -sS "$SURFACE_URL" -H 'Content-Type: application/json' -H 'Accept: applicat
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"order 42"}}}'
 curl -sS -w '\nHTTP %{http_code}\n' "$OUTBOUND_URL" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m-1","parts":[{"kind":"text","text":"status"}]}}}'
+curl -sS -w '\ndiscovery HTTP %{http_code}\n' "$OUTBOUND_URL/.well-known/agent-card.json"
 ```
 
-**Verify.** The tokenless call gets 401 `missing X-Transit-Token header`. The managed agent's own call, with `-H
-"X-Transit-Token: <value it received>"`, returns the destination agent's `result`; a wrong alias gets 404
-(inference). **Undo.** **Confirm with the user:** callers and the managed agent's TP calls stop being served.
+**Verify.** The tokenless call and the tokenless card fetch both get 401 `Transit token missing or invalid`. The managed agent's own call, with `-H
+"X-Transit-Token: <value it received>"`, returns the destination agent's `result`; a wrong alias gets 404. **Undo.** **Confirm with the user:** callers and the managed agent's TP calls stop being served.
 `fabric agent-gateway surfaces delete <surface_id>`, or update the surface without `transit`.
 
 ## Feature placements
@@ -563,12 +697,12 @@ from the binary you have, with each place's edge and direction; with `-o json` e
 | `caller-auth` (`authentication`, `source-auth`) | none → `/access_point/caller_authentication` | object |
 | `rate-limit` (`throttling`, `network.throttling`) | none → `/access_point/rate_limit` | object |
 | `networking` (`timeout`, `retry`, `circuit-breaker`) | none → `/target/networking`; `--transit-point <alias>` → `/transit/points/{tp}/networking` | object |
-| `payment` (`x402`, `mpp`) | none → `/target/payment_policy` | object |
+| `payment` (`x402`, `mpp`) | none → `/target/payment_policy`; the gateway accepts only an `agent_pay` policy there ([protocols.md](protocols.md)) | object |
 | `extension-validation` | none → `/access_point/extension_validation` | object |
 | `extension-rules` | none → `/target/extension_rules` | object |
 | `custom-metadata` (`metadata-injection`) | none → `/target/custom_metadata`; `--response` → `/target/response_custom_metadata` | object |
 | `header-metadata` (`metadata-extraction`, `header-mapping`) | none → `/access_point/header_metadata_mapping` | object |
-| `trust-check` | none → `/access_point/trust_check_list` (caller leg); `--edge ma-tp` → `/target/trust_check_list` (target leg, every Transit Point) | list |
+| `trust-check` | none → `/access_point/trust_check_list` (caller leg); `--edge ma-tp` → `/target/trust_check_list` (target leg, which runs only for an `a2a-proxy://` or `fabric://` target; a Transit Point's own list: [Transit Point Trust Checks](#transit-point-trust-checks)) | list |
 | `trust-recorder` | none → `/access_point/trust_recorder`, a response place | object |
 | `identity` (`identity-slot`) | none → `/identity_slots/inbound`; `--edge ma-external` → `/identity_slots/external`; `--edge ap-ma --response` → `/identity_slots/protected` | object |
 | `mcp-tool-gating` (`tool-gating`) | none → `/target/mcp_tool_gating`; `--transit-point <alias>` → `/transit/points/{tp}/mcp_tool_gating` | object |
@@ -600,9 +734,15 @@ an earlier point also has. A feature a note concerns also has `variant_notes`.
 
 | Exact text | Cause | Fix |
 | --- | --- | --- |
-| 201 or 200 from the save, then 404 `No route configured for path` | Listen address maps to no listener, route outside a prefix, or surface disabled | [Why a saved surface is not serving](#why-a-saved-surface-is-not-serving) |
+| 201 or 200 from the save, then 404 `No surface is served at <path>` (`"code": "no_route"`) | Listen address maps to no listener, or surface disabled | [Why a saved surface is not serving](#why-a-saved-surface-is-not-serving) |
 | `Could not map channel listen_address to internal port: <addr>` | Listen address is not a listener's external URL | Copy one from `available_listen_addresses` and update |
-| Dashboard HTML, or 405 on POST (inference) | Route outside every channel prefix | Put the route under a `channel_path_prefix` |
+| Dashboard HTML, or 405 on POST (inference) | A route saved outside every channel prefix before the gateway checked routes, or a mistyped URL | Put the route under a `channel_path_prefix` |
+| 503 `This Access Point is not available.` (JSON-RPC `-32603` on MCP); `access_point_status` `not_ready` | A closed Access Point with no caller authentication | Add caller authentication ([identity.md](identity.md)), or, once the user agrees, `update --set access_point.public=true` |
+| 401 on a request with a missing or wrong credential | A closed Access Point refuses it before policy | Send a valid credential; [identity.md](identity.md) |
+| 400 `access_point.route '<r>' is not served by any surface prefix, …` or `… is served by <entry>, …` | A new or changed route outside every surface prefix, or on a path another `gateway.json` entry serves | A route under one of the prefixes the message lists |
+| 400 `access_point.route '<r>' must be a plain path: …` | `$`, `%`, or an empty, `.` or `..` segment in the route | A plain path |
+| 400 `Surface ID '<id>' is not available` | `create --file` with the ID of a deleted surface whose API key records remain | Drop `surface_id` from the file |
+| 413 | A request body over `a2a.max_body_size` | A smaller body, or raise `[a2a] max_body_size` and restart |
 | `name is required`, `access_point.listen_address is required`, `access_point.route is required`, `target.endpoint is required` | Missing field; fabric refuses an edit that would leave one empty before sending it | Add it |
 | `target.endpoint: URL host '<h>' is blocked` | Cloud metadata host | Use the real upstream |
 | `surface_id in body does not match URL parameter` | Wrong ID in the PUT body | Keep or drop the stored ID |
@@ -632,17 +772,21 @@ an earlier point also has. A feature a note concerns also has `variant_notes`.
 | 403 on a surface write or `runtime reload` | Token below administrator | Administrator token |
 | 422 `Request protocol '<d>' does not match access point protocol '<e>'` | MCP body on an A2A surface, or the reverse | Fix the protocol or the client |
 | 503 with a send-failure text, such as `Connection failed to target endpoint` | `example.com` or a placeholder in the endpoint, and the send failed | Set the real endpoint |
-| 400 `Virtual channel alias '<a>' not found for this channel` | Alias typo on a surface with variants | Check `.variants[].alias` |
-| 503 `Virtual channel variant '<a>' is disabled` | Disabled variant selected, including the default, for calls with no alias | Enable it or promote another |
-| TP call to `/outgoing/…` gets 404 (inference) | The docs' `/outgoing` prefix, or the one in the gateway's rewritten agent card | `/outbound<route>/<alias>` |
-| 401 `Transit token missing or invalid: missing X-Transit-Token header` / `...: transit token validation failed` | Agent did not copy the header / the token is past 300 s or not this gateway's | Forward the header from the current inbound request |
-| 403 `Request blocked by surface policy` on a TP | Outbound or per-TP policy denied | [policies.md](policies.md) |
+| 404 `No surface variant is served at this URL` | Alias typo, an alias on a surface without variants, or a disabled variant (the default included, for calls with no alias) | Check `.variants[].alias`; enable the variant or promote another |
+| 500 `Surface variant configuration error` | `default_variant_id` names no variant | Set it to a variant's `id`, or remove it |
+| TP call to `/outgoing/…` gets 404 `No Transit Point is served at this path. …` | The docs' `/outgoing` prefix | `/outbound<route>/<alias>` |
+| 401 `Transit token missing or invalid` on a TP | Agent did not copy the header, the token expired (`transit.transit_token_lifetime_secs`, 300 s by default), or it is not this gateway's or this surface's; discovery reads need it too | Forward the header from the current inbound request |
+| 400 `Transit Point '<alias>' authenticates no caller: …`; 503 from a stored TP like that | `require_transit_token: false` with no `source_auth` or `mcp_http.authorization` | Turn the token back on, add `source_auth`, or set `allow_unauthenticated_callers: true` |
+| 400 `transit.source_auth is not enforced, …`; 503 from every TP of a stored surface | `transit.source_auth` set | Remove it; set `source_auth` on each TP |
+| 400 with `listen_path_not_a_channel_prefix`, `listen_path_is_outbound_prefix`, `listen_path_invalid` or `listen_path_not_served` | A TP `listen_path` outside the routing view's prefixes, or one the outbound listener cannot serve | A path under `outbound_channel_path_prefix` |
+| 429 with `Retry-After` on a TP | `per_caller_rate_limit` or `rate_limit` reached | Wait, or raise the limit |
+| 403 `Request blocked by surface policy`, or `Request blocked by surface policy: <reason>`, on a TP | Outbound or per-TP policy denied | [policies.md](policies.md) |
 | Behaviour unchanged after a 200 update; the log has `Surface <action> for '<id>' persisted to storage but in-process reload failed: <e>` | The save was stored but not applied | For an active surface, `fabric agent-gateway runtime reload --surface <id>`; after a disable or delete, a full `fabric agent-gateway runtime reload` ([KI-35](known-issues.md)). If that fails too, recover per [operations.md](operations.md) |
 
 ## Known issues here
 
-[KI-08](known-issues.md), [KI-20](known-issues.md), [KI-31](known-issues.md), [KI-32](known-issues.md),
+[KI-20](known-issues.md), [KI-31](known-issues.md), [KI-32](known-issues.md),
 [KI-34](known-issues.md), [KI-35](known-issues.md), [KI-36](known-issues.md), [KI-43](known-issues.md). Details and workarounds:
 [known-issues.md](known-issues.md). Anything else: [triage.md](triage.md).
 
-Sources: [Surface routing model](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surface-routing-model/), [Surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surfaces/), [Create your first surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/create-first-surface/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Surface reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/surface-reference/), [Transit Points](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/transit-points/), [Variants](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/variants/), [Target](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/target/), [Managed Agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/managed-agent/); gateway source: `src/identity/handlers/surfaces.rs`, `src/config/agent_surface.rs`, `src/proxy/handler.rs`, `src/proxy/outbound_handler.rs`, `src/proxy/server.rs`, `src/proxy/paths.rs`, `src/identity/handlers/config.rs`, `src/a2a/url_rewriter.rs`, `src/config/agent_surface_variants.rs`; fabric's `src/commands.rs`, `src/features.rs`, `src/surface_patch.rs`, `src/surface_validate.rs`, `src/tool_gate_preview.rs`.
+Sources: [Surface routing model](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surface-routing-model/), [Surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surfaces/), [Create your first surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/create-first-surface/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Surface reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/surface-reference/), [Transit Points](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/transit-points/), [Variants](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/variants/), [Target](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/target/), [Managed Agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/managed-agent/); gateway source: `src/identity/handlers/surfaces.rs`, `src/config/agent_surface.rs`, `src/config/route_claims.rs`, `src/source_auth/errors.rs`, `src/protocols/mod.rs`, `src/proxy/handler.rs`, `src/proxy/outbound_handler.rs`, `src/proxy/server.rs`, `src/proxy/paths.rs`, `src/proxy/transit_token.rs`, `src/identity/handlers/config.rs`, `src/a2a/url_rewriter.rs`, `src/config/agent_surface_variants.rs`, `src/audit/request_events.rs`, `src/trust_registry_verification/trust_check_element.rs`; fabric's `src/commands.rs`, `src/features.rs`, `src/surface_patch.rs`, `src/surface_validate.rs`, `src/tool_gate_preview.rs`.

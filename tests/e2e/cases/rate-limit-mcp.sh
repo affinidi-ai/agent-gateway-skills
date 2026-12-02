@@ -13,6 +13,10 @@ setup() {
         --route "$prefix/$SURFACE_NAME" --target-endpoint "$MCP_URL/mcp" -o json > "$E2E_CASE_DIR/surface.json"
     SURFACE_ID=$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["surface_id"])' "$E2E_CASE_DIR/surface.json")
     [ -n "$SURFACE_ID" ] || fail "setup could not create the MCP surface" "$E2E_CASE_DIR/surface.json"
+    # A new surface is closed; open it so the recipe's calls, which carry no credential, reach the limiter.
+    fab agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json > "$E2E_CASE_DIR/public.json"
+    "$PYTHON" -c 'import json, sys; assert json.load(open(sys.argv[1]))["access_point_status"] == "ready"' \
+        "$E2E_CASE_DIR/public.json" || fail "setup could not open the surface" "$E2E_CASE_DIR/public.json"
     export SURFACE_ID REQUESTS=1 WINDOW_SECS=60
 }
 

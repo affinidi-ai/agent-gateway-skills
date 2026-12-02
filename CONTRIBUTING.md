@@ -194,16 +194,20 @@ approve every request, and the `idp` server issues a token to any client, so run
 network you trust. Each run picks a random secret that the test servers ask for before they return or
 clear the requests they recorded, and the servers start without `FABRIC_TOKEN`.
 
-The delegation cases can run on loopback instead, against a gateway configured for testing to accept exact
-loopback URLs as OAuth endpoints; without that configuration, leave `E2E_LOOPBACK_TARGETS` unset so `--lan`
-uses the LAN address. Set `E2E_LOOPBACK_TARGETS` to comma-separated `KIND:PORT`
-entries, such as `idp:18101`: `start_target KIND --lan` then listens on `127.0.0.1` on the next port
-listed for that kind and exports `LAN_HOST=127.0.0.1`. The gateway must accept
-`http://127.0.0.1:PORT/authorize` and `http://127.0.0.1:PORT/token` for each `idp` port, and the
-callback URL `http://127.0.0.1:<gateway port><oauth_callback_route>/e2e-idp-<run id>`, so set
-`E2E_RUN_ID` to the run ID that URL names. When a case's cleanup fails, its provider stays behind
-and the next run with the same run ID cannot create it. List only kinds the gateway accepts on
-loopback: an MCP proxy's `base_url` never is, so `mcp-proxy-rest` still needs the LAN address.
+Targets can run on loopback instead, against a gateway configured for testing to accept exact loopback URLs as
+OAuth endpoints; without that configuration, leave `E2E_LOOPBACK_TARGETS` unset so `--lan` uses the LAN
+address. Set `E2E_LOOPBACK_TARGETS` to comma-separated `KIND:PORT` entries, such as `idp:18101`:
+`start_target KIND --lan` then listens on `127.0.0.1` on the next port listed for that kind and exports
+`LAN_HOST=127.0.0.1`. The gateway must accept `http://127.0.0.1:PORT/authorize` and
+`http://127.0.0.1:PORT/token` for each `idp` port. List only kinds the gateway accepts on loopback: an MCP
+proxy's `base_url` never is, so `mcp-proxy-rest` still needs the LAN address.
+
+The delegation cases (`delegation-mcp`, `delegation-a2a`, both P2) also need `E2E_PUBLIC_GATEWAY_URL`: an https
+origin, on a host name that is not loopback, that reaches the same gateway with a certificate curl trusts. The
+consent start page sets a `__Host-` cookie that the callback checks, which needs https, and each provider's
+`callback_url` must be https and end in the `callback_path` the create returns, which names the provider's
+generated id. Without both settings, the cases are reported `REFUSED`. The cases' curl stand-in for the
+browser posts the start page's form with an `Origin` header and keeps a cookie jar.
 
 ### Case files
 

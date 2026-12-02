@@ -18,7 +18,10 @@ Fetch the page with your web tool when:
 
 - the user asks about something this skill does not cover;
 - the live gateway or `fabric agent-gateway <command> --help` contradicts this skill;
-- the user asks for the latest or current behaviour.
+- the user asks for the latest or current behaviour;
+- the user asks about a feature `fabric` has no command for: the dashboard's Agents page, signing in to the
+  dashboard through an external OpenID provider, signing through a Verifiable Trust Agent, policy templates and
+  live capture of a policy's input. Read its page below; this skill has no recipes for them.
 
 Otherwise answer from the reference pages. Every reference page except commands.md and this one ends with a Sources line naming the docs pages and gateway
 files it was checked against, so that line tells you which page below to read for a given topic. A gateway file
@@ -63,17 +66,17 @@ URL to check.
 | [Surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surfaces/) | What an Agent Surface is and the parts it has |
 | [Surface routing model](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/surface-routing-model/) | How listeners, channel prefixes and routes pick a surface |
 | [Surface reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/surface-reference/) | The fields of a surface document |
-| [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/) | The Access Point: listen address, route and protocol |
+| [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/) | The Access Point: listen address, route, protocol, public access and caller authentication |
 | [Networking elements](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/networking/) | `target.networking`: timeouts, retry and circuit breaker |
 | [Variants](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/variants/) | Surface Variants and the default variant |
 | [Transit Points](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/transit-points/) | Transit Points for outbound calls from a managed agent |
-| [Target](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/target/) | The Target element: the upstream a surface forwards to |
 | [Managed Agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/managed-agent/) | The Managed Agent element and the identity presentation it sends to the target |
 | [Outbound binding elements](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/outbound-binding/) | The Credential Delegation and Workload Binding elements |
 | [MCP Tool Gating element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/mcp-tool-gating/) | Allowing or hiding MCP tools on a surface |
 | [Trust elements](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/trust-element/) | The Trust Check and Trust Recorder elements |
 | [Protocol extension elements](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/protocol-extensions/) | Extension Validation and Extension Rules on A2A surfaces |
 | [Metadata elements](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/metadata/) | Injecting and extracting custom metadata |
+| [Route MCP clients to your MCP server](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/mcp-surface-starter/) | The documented walkthrough for a first MCP surface |
 
 ### Caller identity and access
 
@@ -91,6 +94,13 @@ URL to check.
 | [Identity element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/identity/) | Identity slots and how each one derives an agent DID |
 | [Token exchange and ID-JAG](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/token-exchange/) | Exchanging a token at the gateway's STS, and ID-JAG grants |
 | [STS Clients](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/sts-clients/) | STS client fields: audiences, scopes, subject token types, ID-JAG and impersonation |
+| [Accept JWTs and API keys on one surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/accept-jwts-and-api-keys-on-one-surface/) | More than one caller authentication method on one Access Point |
+| [Authenticate callers on a Transit Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/authenticate-callers-on-a-transit-point/) | A Transit Point's own caller authentication |
+| [Enable authorization server discovery for MCP clients](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/enable-authorization-server-discovery-for-mcp-clients/) | Protected resource metadata, so an MCP client finds an external authorisation server |
+| [Exchange an agent's token for scoped downstream access](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/exchange-tokens-with-the-gateway-sts/) | The token exchange at the gateway's STS, step by step |
+| [Tell A2A clients how to authenticate to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/tell-a2a-clients-how-to-authenticate/) | What a surface's agent card tells A2A clients about authentication |
+| [Bind caller identity to your agent's outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/bind-caller-identity-to-outbound-agent-calls/) | Binding a Transit Point agent DID to the caller's credential |
+| [Carry caller claims through your managed agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/carry-caller-claims-through-your-managed-agent/) | Passing a verified caller's claims on to the managed agent and its outbound calls |
 
 ### Policies
 
@@ -103,6 +113,8 @@ URL to check.
 | [Apply policy to outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-policy-to-outbound-calls/) | Policies on a managed agent's outbound calls |
 | [Control MCP tool access with per-tool policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/control-mcp-tool-access-with-per-tool-policies/) | The how-to for per-tool MCP policies |
 | [Use JWT claims to control access to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/use-jwt-claims-to-control-access-to-a-surface/) | Policies on the claims of a caller's JWT |
+| [Test your policy in action](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/test-your-policy-in-action/) | Trying a policy on real requests, and capturing the input it receives |
+| [Policy templates](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/policy-templates/) | The policy editor's templates, in the dashboard |
 
 ### Credentials and secrets
 
@@ -112,19 +124,17 @@ URL to check.
 | [Secrets concepts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/secrets/) | How the gateway stores and uses secrets |
 | [Secrets reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/secrets/) | Secret fields and secret references |
 | [Configure per-caller Credential Delegation](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/configure-per-caller-credential-delegation/) | Setting up per-user OAuth delegation |
+| [Limit how long delegated consent lasts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/limit-how-long-delegated-consent-lasts/) | The time limit on a delegated consent |
+| [Call an agent protected by Entra or Google OAuth tokens](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/call-an-agent-protected-by-oauth-tokens/) | Target authentication with an OAuth token from Entra or Google |
 
-### Protocols and payments
+### Protocols
 
 | Page | Read it for |
 | --- | --- |
 | [MCP protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mcp/) | MCP surfaces |
 | [A2A protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/a2a/) | A2A surfaces and agent cards |
-| [AP2 protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/ap2/) | AP2 surfaces |
-| [MPP (Machine Payments Protocol)](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mpp/) | MPP payments |
-| [x402 payment protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/x402/) | x402 payments |
-| [Payments concepts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/payments/) | How the gateway verifies and settles x402 and MPP payments |
-| [Payments](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/payments/payments/) | x402 and MPP payments |
-| [Payment element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/payment/) | The payment settings on a surface |
+| [Control which A2A versions and messages a surface accepts](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/choose-a2a-versions-and-message-validation/) | A2A versions and message validation on a surface |
+| [Set up Claude as an Affinidi Agent Gateway client](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/set-up-claude-as-a-client/) | Connecting Claude to an MCP surface |
 
 ### Proxies
 
@@ -142,13 +152,20 @@ URL to check.
 | [Gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/gateways/) | Connections between gateways |
 | [Connect two gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/connect-gateways/) | The handshake between two gateways |
 | [Configure GW-to-GW authentication and routing](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/g2g-authentication-and-routing/) | Authenticating and routing `fabric://` calls |
-| [Agent validation via Trust Registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/agent-validation-via-trust-registry/) | Checking agents against a trust registry |
+| [Trace a request's journey across both gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/trace-a-request-across-gateways/) | Following one request from the sending gateway to the receiving one |
+| [Check agents against a trust registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/trust/agent-validation-via-trust-registry/) | Checking agents against a trust registry |
+| [Record your agents in a trust registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/trust/record-agents-in-a-trust-registry/) | The Trust Recorder: recording your agents in a trust registry |
+| [Verify agents across organisations with a trust registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/trust/verify-agents-across-organisations-with-a-trust-registry/) | Trust Checks against another organisation's registry |
+| [Troubleshoot Trust Check denials](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/trust/troubleshoot-trust-check-denials/) | Why a Trust Check denied a request |
 | [Connection point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/connection-point/) | Connection point fields |
 | [Gateway reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/gateway/) | Remote gateway records |
 | [Mediator](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/mediator/) | DIDComm mediator records |
 | [Trust registries](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/trust-registry/) | Issuers, trust registries over DIDComm, and Trust Checks |
+| [Trust Checks](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/trust-checks/) | What a Trust Check verifies, with several authorities and queries |
+| [Trust Recorder](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/trust-recorder/) | What the Trust Recorder writes to a trust registry |
 | [Trust registry reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/trust-registries/trust-registry/) | Trust registry record fields |
 | [Issuer reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/trust-registries/issuer/) | Issuer record fields |
+| [Authority reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/trust-registries/authority/) | Authority record fields, and what refuses to delete one |
 
 ### Operations and observability
 
@@ -159,9 +176,15 @@ URL to check.
 | [Observability](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/observability/) | Observing a running gateway |
 | [Metrics reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/observability/metrics/) | Gateway metrics and their export |
 | [Tasks](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/observability/tasks/) | Runtime status of listeners, connection points and MCP proxies |
-| [Integrations reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/integrations/) | Email, Slack, webhook and stream integration fields |
-| [Set up event notifications](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/set-up-event-notifications/) | Sending gateway events to an integration |
+| [Integrations reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/integrations/) | Integration endpoints, event sets and the integrations that join them |
+| [Set up event notifications](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/operations/set-up-event-notifications/) | Sending gateway events to an integration |
+| [Send audit events to an external system](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/operations/send-audit-events-to-an-integration/) | Sending audit records to an integration |
 | [Echo server](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/echo-server/) | A local test upstream that prints what the gateway forwards to it |
+| [Access tokens](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/access-tokens/) | Personal access tokens, their scopes and the routes each scope covers |
+| [Back up and restore an Agent Gateway](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/operations/back-up-and-restore-agent-gateway/) | Backing up and restoring a gateway |
+| [Upgrade an Agent Gateway to the latest release](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/operations/upgrade-agent-gateway/) | Upgrading a gateway |
+| [Changes to check after upgrading](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/upgrade-checks/) | What changes for existing surfaces, tokens and integrations after each upgrade |
+| [Agents](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/agents/) | The dashboard's Agents page, which lists each managed agent behind your surfaces |
 
 ## Gateway repository documents
 
@@ -175,10 +198,14 @@ newer than the version this skill describes. Read one for implementation detail 
 | [Architecture](https://github.com/affinidi-ai/agent-gateway/blob/main/ARCHITECTURE.md) | How the gateway is built, and the module map: where in `src/` each part lives |
 | [Build from source](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/development/GETTING_STARTED.md) | Building and running a gateway locally, such as a disposable one for testing |
 | [Deployment requirements](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/DEPLOYMENT_REQUIREMENTS.md) | What a self-hosted gateway needs: the build to deploy, host sizing, storage and backups, ports, TLS, outbound access, secrets and time sync |
-| [Configuration files](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CONFIGURATION_REFERENCE.md) | What each configuration file controls and the effect of its fields |
+| [Configuration files](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CONFIGURATION_REFERENCE.md) | What each configuration file controls and the effect of its fields, including dashboard sign-in through an OpenID provider (`oidc.json`) |
 | [Configuration reload](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CONFIGURATION_RELOAD.md) | Reloads, the listener lifecycle, server mode and the `[a2a]` settings |
 | [Example configuration](https://github.com/affinidi-ai/agent-gateway/blob/main/config/examples/README.md) | The example configuration files and what each one maps to |
 | [Source auth and managed identity](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/SOURCE_AUTH.md) | Caller authentication methods, agent DID derivation and the Trust Recorder |
+| [Access tokens](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/ACCESS_TOKENS.md) | Personal access tokens, scopes and the routes each scope covers |
+| [Roles and permissions](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/RBAC.md) | The roles, the permissions each holds by default and `rbac.json` |
+| [Credential delegation](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CREDENTIAL_DELEGATION.md) | Credential providers, the delegation vault, consent modes and grant revocation |
+| [Trust agent signing](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/TRUST_AGENT_SIGNING.md) | Signing through a Verifiable Trust Agent instead of the gateway's own keys |
 | [Policy planes and egress](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/POLICY.md) | OPA packages, policy versions, appliance-wide enforcement and egress controls |
 | [Protocol behaviour](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/PROTOCOLS.md) | The protocol revisions the gateway serves, what it validates, and its limitations |
 | [MCP tool gating](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/MCP_TOOL_GATING.md) | MCP metadata handling and the tool-gating firewall |

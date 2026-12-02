@@ -1,6 +1,7 @@
 # Recipe: static target credential, A2A (skills/affinidi-agent-gateway/references/credentials.md).
-# setup() stores the secret (the MCP case covers that step); the recipe block adds target.auth with the
-# default bearer form and sends message/send. verify() checks the upstream's Authorization header.
+# setup() stores the secret (the MCP case covers that step), creates the surface and opens its Access Point,
+# which a new surface keeps closed; the recipe block adds target.auth with the default bearer form and sends
+# message/send. verify() checks the upstream's Authorization header.
 
 setup() {
     start_target a2a A2A_URL
@@ -19,6 +20,9 @@ setup() {
         --target-endpoint "$A2A_URL" -o json > setup-surface.json
     SURFACE_ID=$(jq -r .surface_id setup-surface.json)
     export SURFACE_ID
+    fab agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json > setup-open.json
+    jq -e '.access_point_status == "ready"' setup-open.json > /dev/null \
+        || fail "the surface did not become ready once public" setup-open.json
 }
 
 verify() {

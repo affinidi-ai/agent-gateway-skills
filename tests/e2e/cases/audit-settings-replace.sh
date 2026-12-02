@@ -3,7 +3,8 @@
 # and restores exactly the two fields it touches.
 # Blocks: 1 list the audit event catalog, 2 save audit_enabled and audit_events, 3 write them back with
 # policy_decision added, 4 read back.
-# verify() then proves the traps the recipe avoids: a one-event list turns the others off, an unknown event
+# verify() also checks that the catalog leaves out the per-call delegation events, then proves the traps the
+# recipe avoids: a one-event list turns the others off, an unknown event
 # name is refused, and a document that sends audit_categories changes nothing.
 E2E_SERIAL=1
 
@@ -24,6 +25,11 @@ PY
 verify() {
     expect_block 1 '^policies[[:space:]]policy_decision$'
     expect_block 1 '^requests[[:space:]]request_rejected$'
+    expect_block 1 '^delegation[[:space:]]consent_granted$'
+    if grep -Eq '[[:space:]](token_injected|token_refreshed|elicitation_sent)$' "$(e2e_block_file 1)"; then
+        fail "the catalog offers a per-call delegation event, which the gateway only logs" "$(e2e_block_file 1)"
+    fi
+    pass "the catalog leaves out the per-call delegation events"
     expect_json 2 'doc["audit_enabled"] is False and sorted(doc["audit_events"]) == ["trust_check", "vp_injected"]' \
         "the starting point selects trust_check and vp_injected"
     expect_json 4 'doc["audit_enabled"] is True and sorted(doc["audit_events"]) == ["policy_decision", "trust_check", "vp_injected"]' \

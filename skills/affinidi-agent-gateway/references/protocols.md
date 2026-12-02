@@ -28,8 +28,8 @@ clients use curl or an MCP or A2A client, as in the recipes below.
 | --- | --- |
 | `fabric agent-gateway runtime show surface-routing -o json` | Inbound listen addresses (`available_listen_addresses`) and channel prefixes (`channel_path_prefix`). A surface is reachable at its listen address plus its route. |
 | `fabric agent-gateway surfaces get <SURFACE_ID> -o json` | `access_point.protocol`, `access_point.route`, `access_point.listen_address`, `target.endpoint`, any `target.payment_policy`, and on an MCP surface any `mcp_http` limits (absent means the defaults). |
-| `fabric agent-gateway runtime show x402` | The appliance-wide x402 configuration. A 500 means the gateway has no x402 configuration file. |
-| `fabric agent-gateway payments list` | Payment records from the x402 and MPP stores. |
+| `fabric agent-gateway api get /v1/payment-gateways -o json` | The payment gateways a surface's `agent_pay` policy can name ([Paywalled surfaces](#paywalled-surfaces)). |
+| `fabric agent-gateway payments list` | Payment records from the payments ledger. |
 
 ## Two protocols
 
@@ -55,38 +55,49 @@ Limits added by the extra hop:
   `fabric agent-gateway surfaces update <SURFACE_ID> --set 'mcp_http={"allowed_origins":["https://app.example.com"]}'`;
   each entry must be an exact origin, and fields you leave out keep their values or defaults. A surface whose
   Access Point is not MCP refuses the object with `mcp_http requires an MCP Access Point`.
+- A browser page on another origin calls a surface only from an origin in the appliance's `network.cors` or
+  in the surface's own top-level `browser_origins`, up to 20 exact `https` origins, applied from the next
+  request after a save; credentials are never allowed cross-origin.
+- A path on a surface listener that no enabled surface serves gets 404 problem+json with `code` `no_route`,
+  the same for a disabled, deleted or unknown surface. The caller's `Cookie` header never reaches the agent,
+  and the agent's `Set-Cookie` never reaches the caller.
 - On any surface whose target is not `fabric://`, a body over `[a2a] max_body_size`, 10 MiB by default, gets
   413 problem+json; the check does not test the protocol.
-- `2024-11-05` POSTs that accept SSE, and MCP GETs that reach the upstream (a `/sse` path, or no SSE
+- Session POSTs that accept SSE, and MCP GETs that reach the upstream (a `/sse` path, or no SSE
   `Accept`), get a 24 h upstream timeout; plain JSON POSTs keep the surface's request timeout. A
   `2026-07-28` request gets 504 `Modern MCP upstream response headers timed out` when the upstream's
   headers take longer than the surface's request timeout (30 s when unset). A streamed answer on either
-  version, a `2024-11-05` `text/event-stream` passthrough included, is cut off after
+  version, a session `text/event-stream` passthrough included, measured as the time the gateway waits for the upstream, is cut off after
   `mcp_http.stream_idle_timeout_secs` without data (60 by default) or `stream_max_lifetime_secs` in all
   (3600 by default), so an upstream that is quiet for longer between events needs a larger idle timeout. The
   GET notification stream never reaches the upstream.
 
 ## MCP on the wire
 
-The gateway serves MCP `2024-11-05` and `2026-07-28` on every MCP surface, and no setting turns either
-off. A request without the `2026-07-28` signals in rule 1 is `2024-11-05` traffic, handled in stateless
-session mode: on a direct target every request is forwarded to `target.endpoint`, including one whose
-method the gateway does not know. An `initialize` that asks for any other version is forwarded asking for
-`2024-11-05` instead (`cap_legacy_initialize` in `src/mcp/request_validation.rs`), and the upstream's
-result comes back with its `protocolVersion` untouched, so a client settles on `2024-11-05` whenever the
-upstream serves it. These rules decide whether a client gets through:
+The gateway serves five MCP versions on every MCP surface, and no setting turns any of them off: the
+session revisions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`, which open a session with
+`initialize`, and `2026-07-28`, which has none (`MODERN_CAPABLE_VERSIONS` and `SESSION_VERSIONS` in
+`src/mcp/request_validation.rs`). A request without the `2026-07-28` signals in rule 1 is session traffic,
+handled in stateless session mode whatever session revision it names: on a direct target every request is
+forwarded to `target.endpoint` with its `MCP-Protocol-Version` header unchanged, including one whose method
+the gateway does not know. An `initialize` that asks for a session revision is forwarded unchanged, so the
+upstream negotiates it; one that asks for any other version is forwarded asking for `2024-11-05` instead
+(`cap_legacy_initialize` in `src/mcp/request_validation.rs`). The upstream's result comes back with its
+`protocolVersion` untouched. These rules decide whether a client gets through:
 
 1. **The version gate.** A POST is checked as a `2026-07-28` request when it has an `MCP-Protocol-Version`
-   header other than a single `2024-11-05`, an `Mcp-Method` or `Mcp-Name` header, or an
-   `io.modelcontextprotocol/protocolVersion`, `clientCapabilities`, `clientInfo` or `logLevel` key in
-   `_meta`. The check runs after caller authentication, the rate limit and the `mcp_http` limits, before
-   other MCP handling, on every target, and no setting widens it (`validate_mcp_post` in
-   `src/mcp/request_validation.rs`).
-   - A version the gateway does not serve, such as `2025-06-18`, gets HTTP 400 with JSON-RPC `-32022`
-     "Unsupported protocol version", `data.requested` and `data.supported`: `2024-11-05` and `2026-07-28`,
-     or only those of them the upstream listed when a client last ran `server/discover` through the
-     surface in the past five minutes, and only `2024-11-05` when the upstream answered that with `-32601`
-     (`restrict_unsupported` in `src/mcp/upstream_versions.rs`). A request
+   header other than a single session revision, an `io.modelcontextprotocol/protocolVersion`,
+   `clientCapabilities`, `clientInfo` or `logLevel` key in `_meta`, or an `Mcp-Method` or `Mcp-Name` header
+   without a session-revision `MCP-Protocol-Version`. A session request that also sends `Mcp-Method` or
+   `Mcp-Name`, as some clients do on every request, stays a session request, but those headers must match
+   the body: `Mcp-Method` the method, and `Mcp-Name` the `params.name` of `tools/call` and `prompts/get` or
+   the `params.uri` of `resources/read`, or it gets 400 (`has_session_header` and `validate_mcp_post` in
+   `src/mcp/request_validation.rs`). The check runs after caller authentication, the rate limit and the
+   `mcp_http` limits, before other MCP handling, on every target, and no setting widens it.
+   - A version the gateway does not serve, such as `2025-01-01`, gets HTTP 400 with JSON-RPC `-32022`
+     "Unsupported protocol version", `data.requested` and `data.supported`: the five versions above, oldest
+     first, or only those of them the upstream listed when a client last ran `server/discover` through the
+     surface in the past five minutes (`restrict_unsupported` in `src/mcp/upstream_versions.rs`). A request
      is refused on its header alone; a notification is refused when its header or `_meta` names the version.
    - A complete `2026-07-28` request has the version header, `Mcp-Method`, `Mcp-Name` on `tools/call`,
      `resources/read` and `prompts/get`, and both `io.modelcontextprotocol/protocolVersion` and
@@ -95,14 +106,17 @@ upstream serves it. These rules decide whether a client gets through:
      A `proxy://` target answers `server/discover`, `tools/list`, `tools/call` and `subscriptions/listen`
      itself, and any other method with 404 `-32601` `MCP method is not implemented by this proxy`. A direct target gets the
      request without `Mcp-Session-Id` and `Last-Event-ID`, and the gateway checks the answer as a
-     `2026-07-28` result: when the upstream answers in the `2024-11-05` shape, without `resultType`, the
-     caller gets HTTP 502 `Invalid modern MCP upstream response`.
+     `2026-07-28` result: when the upstream answers in a session revision's shape, without `resultType`, the
+     caller gets HTTP 502 `Invalid modern MCP upstream response`. An upstream that serves only session
+     revisions and refuses the request for its missing session, with HTTP 400 and JSON-RPC `-32000` or
+     `-32600` for another `id`, is answered for it with `-32022` listing only the four session revisions in
+     `data.supported`, so the client can open a session instead (`session_only_refusal` in
+     `src/mcp/modern.rs`).
    - A request whose header names `2026-07-28` but that has no `params._meta` gets `-32602` `Modern MCP
-     requests require params._meta`, and so does a `2024-11-05` client that also sends `Mcp-Method` without
-     `params._meta`. `-32602` `MCP 2024-11-05 cannot use modern per-request metadata or mirrored headers`
-     goes to a complete request that names `2024-11-05` in `params._meta`, and to a notification that
-     sends `Mcp-Method` or `Mcp-Name` with `MCP-Protocol-Version: 2024-11-05` (the same notification without
-     the version header gets 204). The gate's error texts are in [When it fails](#when-it-fails).
+     requests require params._meta`, and so does a client that sends `Mcp-Method` without a session-revision
+     version header and without `params._meta`. `-32602` `MCP <version> cannot use modern per-request
+     metadata or mirrored headers` goes to a message whose `params._meta` names a session revision as
+     `io.modelcontextprotocol/protocolVersion`. The gate's error texts are in [When it fails](#when-it-fails).
 2. **One JSON object per POST, sent as JSON, that every parser reads the same.** With no `2026-07-28` signal
    from rule 1, a POST whose `Content-Type` lacks `application/json`, or whose body has no top-level
    `"jsonrpc": "2.0"`, gets HTTP 200 with JSON-RPC `-32600` `Invalid JSON-RPC request`, and a body that is not
@@ -113,7 +127,7 @@ upstream serves it. These rules decide whether a client gets through:
    faults are HTTP 400: `-32700` `Invalid JSON: <e>`, `-32600` `Modern MCP POST body must be one JSON-RPC
    object`, or `-32600` `Invalid JSON-RPC request` for ambiguous keys (`single_object_refusal` in
    `src/mcp/tool_analyzer.rs`). Access Points, Transit Points and fabric receive all apply this.
-3. **`2024-11-05` notifications stop at the gateway.** On a direct target, a notification such as
+3. **Session notifications stop at the gateway.** On a direct target, a notification such as
    `notifications/initialized` gets 204 with an empty body and is never forwarded. Any other message
    without an `id` gets the same, a `tools/call` included, unless rule 1 refuses it or admits it as
    `2026-07-28`: it never reaches the upstream, and only the gateway-level policies see it; no surface or
@@ -121,18 +135,18 @@ upstream serves it. These rules decide whether a client gets through:
    `-32603` `MCP proxy error: Unknown MCP method: <method>`, which clients ignore for a notification. A
    `2026-07-28` notification is forwarded instead, and the upstream's 202 comes back; a `proxy://` target
    answers it with 404 `-32601`.
-4. **`Accept` must include `text/event-stream`.** On a `2024-11-05` POST that includes it, the gateway asks
+4. **`Accept` must include `text/event-stream`.** On a session POST that includes it, the gateway asks
    the upstream for `text/event-stream, application/json`. When it does not, the client's `Accept` goes
    upstream unchanged, and a spec-strict MCP server answers 406, which the gateway relays. A `2026-07-28`
    request whose `Accept` does not name both `application/json` and `text/event-stream` gets 406 from the
    gateway itself.
-5. **Sessions.** On `2024-11-05`, if the client accepts SSE and the upstream answers JSON, the reply comes
-   back as one SSE `message` event, and an `initialize` reply gets a gateway-minted `Mcp-Session-Id`. With
-   `Accept: application/json` alone nothing is wrapped or minted. The gateway never checks the ID later: an
-   unknown ID is admitted, and a known one is used only for the gateway's own elicitation. The client's
-   `Mcp-Session-Id` and `MCP-Protocol-Version` headers go upstream unchanged, and the upstream's
-   `Mcp-Session-Id` comes back, so an upstream that sets one on an SSE-wrapped `initialize` gives the
-   client two `Mcp-Session-Id` headers, the upstream's first ([KI-51](known-issues.md)). `tools/list` is
+5. **Sessions.** On a session revision, if the client accepts SSE and the upstream answers JSON, the reply
+   comes back as one SSE `message` event, and an `initialize` reply carries the upstream's `Mcp-Session-Id`,
+   or a gateway-minted one when the upstream sent none. With `Accept: application/json` alone nothing is
+   wrapped or minted. The gateway never checks the ID later: an unknown ID is admitted, and a known one is
+   used only for the gateway's own elicitation, keyed by surface and ID, so another surface's client cannot
+   pick up its consent prompts. The client's `Mcp-Session-Id` and `MCP-Protocol-Version` headers go upstream
+   unchanged. `tools/list` is
    always buffered so filtering and MCP Tool Gating can run; other SSE replies stream through. A
    `2026-07-28` request has no session: the gateway removes `Mcp-Session-Id` and `Last-Event-ID` before
    forwarding it and mints none.
@@ -147,23 +161,24 @@ upstream serves it. These rules decide whether a client gets through:
    surface plane and `target.policy`, so a surface policy that denies everything still lets them through
    ([KI-48](known-issues.md)). A `GET` that names an `Mcp-Session-Id` while the stream registry is full
    gets 429 `Too many active SSE sessions` as `text/plain`.
-7. **Server-to-client requests cannot be answered.** A `2024-11-05` POST that carries a JSON-RPC response
+7. **Server-to-client requests cannot be answered.** A session POST that carries a JSON-RPC response
    (an `id` with `result` or `error` and no `method`) gets 202 and is not forwarded; it only completes an
    elicitation the gateway itself started ([credentials.md](credentials.md)). An upstream's
    `sampling/createMessage`, `roots/list` or `elicitation/create` does reach the client inside a POST's
    SSE stream, but the client's answer never reaches the upstream ([KI-50](known-issues.md)).
-8. **HTTP+SSE upstreams.** When a direct upstream answers a `2024-11-05` POST to the surface route
+8. **HTTP+SSE upstreams.** When a direct upstream answers a session POST to the surface route
    with 400, 404 or 405, the gateway retries the body over the `2024-11-05` HTTP+SSE transport (`GET
    <target.endpoint>/sse`, then a POST to the endpoint that stream names) and returns the reply as JSON.
-   The retry carries no `target.auth` and none of the caller's headers, its reply skips the `tools/list`
-   filter and the response policy, and the gateway logs the request body at INFO
-   ([KI-49](known-issues.md)). Serve Streamable HTTP at `target.endpoint` instead.
+   The retry carries no `target.auth` and none of the caller's headers ([KI-49](known-issues.md)). Its reply
+   goes through MCP Tool Gating, the per-tool policies and the surface's response policy, as a plain POST's
+   does. Serve Streamable HTTP at `target.endpoint` instead.
 
 ### Recipe: check the version gate on a surface
 
-Run this against a new MCP surface in front of your server: the gateway asks the upstream for
-`2024-11-05`, absorbs the notification and refuses a version it does not serve, and a `2026-07-28` request
-shows whether the upstream serves that version too. Set `UPSTREAM_URL` to the server's URL.
+Run this against a new MCP surface in front of your server: the gateway passes a session revision through,
+asks the upstream for `2024-11-05` when a client asks for a version it does not serve, absorbs the
+notification and refuses an unserved version, and a `2026-07-28` request shows whether the upstream serves
+that version too. Set `UPSTREAM_URL` to the server's URL.
 
 **Before.** Nothing existing changes: the recipe makes its own surface.
 
@@ -181,9 +196,20 @@ fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol mcp --lis
 jq '{surface_id, status, url: (.access_point.listen_address + .access_point.route)}' surface.json
 ```
 
-**Verify.** Send `initialize` asking for `2025-11-25`, as a client on a later MCP version does. Expect HTTP 200
-and `protocolVersion` `2024-11-05`: the gateway asked the upstream for `2024-11-05`. Any other version means
-the upstream does not serve `2024-11-05` (see If it fails):
+A new surface admits no caller until it has caller authentication or is public. Open it.
+**Confirm with the user:** anyone who can reach the listener can call this surface.
+
+<!-- e2e: mcp-version-gate -->
+```bash
+SURFACE_ID="$(jq -r .surface_id surface.json)"
+fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json \
+  | jq '{surface_id, access_point_status}'
+```
+
+Expect `access_point_status` `ready`; until then every request gets 503 `This Access Point is not available.`
+
+**Verify.** Send `initialize` asking for `2025-11-25`, a session revision the gateway serves. Expect HTTP 200
+and the `protocolVersion` the upstream chose: the gateway forwards the request unchanged.
 
 <!-- e2e: mcp-version-gate -->
 ```bash
@@ -191,6 +217,17 @@ URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
 curl -sS -w '\nHTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+```
+
+Send `initialize` asking for `2025-01-01`, which the gateway does not serve. Expect HTTP 200: the gateway
+asked the upstream for `2024-11-05` instead, and an upstream that serves it answers with it:
+
+<!-- e2e: mcp-version-gate -->
+```bash
+URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
+curl -sS -w '\nHTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-01-01","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 ```
 
 Send `notifications/initialized`. Expect HTTP 204; the upstream never sees it:
@@ -203,76 +240,80 @@ curl -sS -o /dev/null -w 'HTTP %{http_code}\n' "$URL" -H 'Content-Type: applicat
   -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 ```
 
-Send what a client sends after an upstream negotiated `2025-06-18`, a version the gateway does not serve.
-Expect HTTP 400, `-32022` and `data.supported` listing `2024-11-05` and `2026-07-28`:
+Send `tools/list` once with each session revision in `MCP-Protocol-Version`. Expect HTTP 200 for every one;
+the header reaches the upstream unchanged:
 
 <!-- e2e: mcp-version-gate -->
 ```bash
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
-curl -sS -w '\nHTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+for v in 2024-11-05 2025-03-26 2025-06-18 2025-11-25; do
+  printf '%s ' "$v"
+  curl -sS -o /dev/null -w 'HTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H "MCP-Protocol-Version: $v" \
+    -d '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
+done
 ```
 
-The same call with `2024-11-05` passes. Expect HTTP 200 and the tool list:
+Send the same call naming `2025-01-01`. Expect HTTP 400, `-32022` and `data.supported` listing the five
+versions the gateway serves; the upstream never sees it:
 
 <!-- e2e: mcp-version-gate -->
 ```bash
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
 curl -sS -w '\nHTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2024-11-05' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
+  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-01-01' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}'
 ```
 
 Send a complete `2026-07-28` request. The gateway admits and forwards it: expect the upstream's result with
-`resultType` if the upstream serves `2026-07-28`, or HTTP 502 `Invalid modern MCP upstream response` if it
-answers only in the `2024-11-05` shape. A `-32602` or `-32020` means the request's shape is wrong, not its
-version:
+`resultType` if the upstream serves `2026-07-28`; HTTP 400 `-32022` listing the four session revisions if it
+refuses the request for want of a session; or HTTP 502 `Invalid modern MCP upstream response` if it answers
+in a session revision's shape. A `-32602` or `-32020` means the request's shape is wrong, not its version:
 
 <!-- e2e: mcp-version-gate -->
 ```bash
 URL="$(jq -r '.access_point.listen_address + .access_point.route' surface.json)"
 curl -sS -w '\nHTTP %{http_code}\n' "$URL" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' \
-  -H 'Mcp-Method: tools/list' -d '{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":
+  -H 'Mcp-Method: tools/list' -d '{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":
   {"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
 **Undo.** Run `fabric agent-gateway surfaces delete <SURFACE_ID>`; it does not ask for confirmation
 ([KI-34](known-issues.md)).
 
-**If it fails.** If `initialize` comes back with a version other than `2024-11-05`, the upstream does not
-serve `2024-11-05`, and a client that echoes that version on its next POST is refused: make the upstream
-serve `2024-11-05`, or front the service with an MCP proxy (`proxy://`), whose built-in server answers
-`initialize` with `2024-11-05` and serves `2026-07-28` discovery, `tools/list`, `tools/call` and
-`subscriptions/listen`. A 502 on
-the `2026-07-28` request means this upstream's clients must use `2024-11-05`. A 403 means the request
-carried an `Origin` the surface does not allow, and a 413 or 431 that it exceeded the surface's `mcp_http`
-limits.
+**If it fails.** A 503 `This Access Point is not available.` means the surface is not open: run the
+`access_point.public` step again and read `access_point_status`. If an `initialize` comes back with a
+`protocolVersion` that is none of the five, a client that echoes it on its next POST is refused with
+`-32022`: make the upstream serve a session revision, or front the service with an MCP proxy (`proxy://`),
+whose built-in server answers `initialize` with `2024-11-05` and serves `2026-07-28` discovery, `tools/list`,
+`tools/call` and `subscriptions/listen`. A 502 or `-32022` on the `2026-07-28` request means this upstream's
+clients must use a session revision. A 403 means the request carried an `Origin` the surface does not allow,
+and a 413 or 431 that it exceeded the surface's `mcp_http` limits.
 
 ## MCP client matrix
 
 A spec-current client echoes the negotiated version in `MCP-Protocol-Version` on every POST after
 `initialize`, starting with `notifications/initialized`, so the version the upstream answers decides. The
-gateway asks the upstream for `2024-11-05` on every `initialize`, so a session settles on `2024-11-05`
-unless the upstream does not serve it. The gateway-side facts are read from gateway source.
-Every client cell is an inference from reading that client's code at the version named: unverified
-until a live probe against a gateway confirms it.
+gateway forwards an `initialize` for any session revision unchanged and serves every session revision, so a
+session settles on whatever revision the upstream picks, unless that is a version the gateway does not serve.
+The gateway-side facts are read from gateway source. Every client cell is an inference from reading that
+client's code at the version named: unverified until a live probe against a gateway confirms it.
 
-| Client (version read) | Direct target, upstream serves `2024-11-05` | Direct target, upstream answers a later version | `proxy://` target | GET stream for `elicit` |
-| --- | --- | --- | --- | --- |
-| Claude Code 2.1.280 | Connects | Fails at `notifications/initialized` with 400 `-32022` | Connects | Never opened: it waits for a 202 and gets 204 |
-| VS Code 1.138.0 | Connects; logs the 204 as unexpected | Connects: it sends no version header | Connects | Opened after the first POST |
-| MCP Inspector, `mcp-remote` (TypeScript SDK 1.30.0) | Connects | Fails at `notifications/initialized` | Connects | Never opened |
-| GitHub Copilot CLI, Claude Desktop native connectors, Cursor | Not inspected | Not inspected | Not inspected | Not inspected |
-| curl or a hand-written client | Works without a version header | Works without a version header | Works | Only with a manual GET and `Mcp-Session-Id` |
+| Client (version read) | Direct target, upstream serves a session revision | `proxy://` target | GET stream for `elicit` |
+| --- | --- | --- | --- |
+| Claude Code 2.1.280 | Connects | Connects | Never opened: it waits for a 202 and gets 204 |
+| VS Code 1.138.0 | Connects; logs the 204 as unexpected | Connects | Opened after the first POST |
+| MCP Inspector, `mcp-remote` (TypeScript SDK 1.30.0) | Connects | Connects | Never opened |
+| GitHub Copilot CLI, Claude Desktop native connectors, Cursor | Not inspected | Not inspected | Not inspected |
+| curl or a hand-written client | Works with or without a version header | Works | Only with a manual GET and `Mcp-Session-Id` |
 
 What follows for an operator (inference from the table):
 
-- To serve spec-current clients through a direct target, the upstream must serve `2024-11-05`, which the
-  gateway asks it for, or the service must sit behind an MCP proxy. The clients listed send both
+- To serve spec-current clients through a direct target, the upstream must answer `initialize` with one of
+  the four session revisions, or the service must sit behind an MCP proxy. The clients listed send both
   `Accept` types, so a 406 points at curl or a hand-written client.
-- On `2024-11-05`, `elicit` consent needs a client that opens the GET stream; of the clients read, only
+- On a session revision, `elicit` consent needs a client that opens the GET stream; of the clients read, only
   VS Code does. Which clients handle each consent mode is in [credentials.md](credentials.md).
 
 ## A2A on the wire
@@ -371,7 +412,7 @@ and `off` lets requests with no readable method reach surface policy and the age
   and a variant whose target is a URL also takes its `validation`.
 - `"off"` lets a JSON-RPC batch, a body that is not JSON and a non-string `method` reach payment, surface
   policy and the agent, with no method that a rule on `input.a2a.method` or a payment's method filter could
-  match; such a request is then charged by an x402 or MPP payment with A2A method filters, not skipped. Only an
+  match; such a request is then charged by an `agent_pay` policy, not skipped. Only an
   appliance-wide caller can set it: a personal access token with a tenant, a resource pattern or required
   headers that sets `"off"` on a surface that is not already `"off"` gets 403 `only an appliance-wide
   administrator can set access_point.a2a.validation to "off"`. Global and gateway policy run before the
@@ -448,21 +489,43 @@ gateway, and serves it without running the caller authentication gate. Details:
   directly, so those notifications never pass the gateway's policies or audit (inference).
 - `access_point.agent_card_path` fetches the card from the target's origin plus that path instead,
   ignoring the path part of `target.endpoint`.
-- The fetch presents the surface's `target.auth` (`agent_card_target_credential` in `src/proxy/handler.rs`).
-  With a credential it forwards only the caller's `Accept`, `Accept-Language` and `User-Agent` and follows no
-  redirect, so a 3xx is 502 `Upstream redirected`; a secret that cannot be loaded is 502 `Target
-  authentication failed` unless `target.auth.fallback` is `passthrough`. Anonymous callers get the card as
-  fetched, so keep credential-only content off the card path. The agent's own error status, such as 401 or
-  403, reaches the caller as problem+json `Upstream error: <status>`.
+- The fetch presents the surface's `target.auth`, a credential provider's token included. With a credential
+  it forwards only the caller's `Accept`, `Accept-Language` and `User-Agent` and follows no redirect, so a 3xx
+  is 502 `Upstream redirected`. A credential that cannot be obtained, unless `target.auth.fallback` is
+  `passthrough`, is problem+json `Target authentication failed` with a `reason`: 500
+  `target_auth_misconfigured` (a missing secret or provider, or a token endpoint that refuses the request) or
+  503 `target_auth_unavailable` (a store that cannot be read, or a token endpoint that is down)
+  (`TargetAuthFailure` in `src/proxy/handler.rs`). Anonymous callers get the card as fetched, so keep
+  credential-only content off the card path. The agent's own error status, such as 401 or 403, reaches the
+  caller as problem+json `Upstream error: <status>`.
+- The fetch asks the agent for an uncompressed answer; a card compressed all the same is refused with 502
+  `Upstream response is compressed`.
+- On a surface with a managed identity, a managed agent whose card carries no identity extension, as a
+  Microsoft Foundry agent's does not, has its card served without the identity credential, with every other
+  change applied, and the gateway logs a warning once per surface ([identity.md](identity.md)).
+- `fabric agent-gateway api get /v1/surfaces/<surface-id>/agent-card -o json` shows the card the route
+  serves beside the agent's own and how the gateway's fetch went; `api post
+  /v1/surfaces/<surface-id>/agent-card/refresh` fetches it again (`surfaces.edit`). Both are limited to a
+  burst of 10, then one fetch every 6 seconds, per user and surface; past that a refresh gets 429.
 - `access_point.supported_extensions` is not published into the card, and the Extension Validation
-  element is never enforced. A local x402 policy paywalls the card itself.
+  element is never enforced.
 
 **Identity and streaming.** Inbound agent identity travels in `params.message.extensions` and
 `params.message.metadata` and is self-asserted by the caller: input for policy, not proof. Its binding
 format is in [identity.md](identity.md), and the problem+json it fails with in
 [identity.md](identity.md#identity-errors).
-`message/stream`, `SendStreamingMessage`, `tasks/resubscribe` and `SubscribeToTask` are not streamed
-through; see [operations.md](operations.md).
+When a direct `http(s)` target answers `message/stream`, `SendStreamingMessage`, `tasks/resubscribe` or
+`SubscribeToTask` with `text/event-stream`, the gateway forwards each event as it arrives, in order
+(`src/a2a/streaming.rs`). Each event gets the checks a whole answer gets: its identity claim is replaced by
+the signed credential, response custom metadata is added, and the response extension rules and response
+policy run on it. Comments, `id` and `retry` lines are dropped. The status went out before the first event,
+so a refused or failed event ends the stream with a JSON-RPC error event, code `-32603`, whose `data.code`
+names the cause, such as `upstream_stream_idle`, `upstream_stream_lifetime`, `upstream_event_too_large` or
+`upstream_event_invalid`. A stream runs for at most `[a2a] stream_max_lifetime_secs` (3600 by default, 1 to
+86400) and ends when the target sends nothing for the surface's idle timeout; one event may hold up to
+`[a2a] max_body_size`. The target must still send its response headers within the request timeout, and a
+streaming call is never retried. A slow caller slows the target rather than filling a buffer. A `fabric://`
+surface and a Transit Point still deliver the stream whole, when it ends ([operations.md](operations.md)).
 
 ### Recipe: check the agent card and the relay
 
@@ -483,6 +546,18 @@ fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol a2a --lis
   --route "$PREFIX/$SURFACE_NAME" --target-endpoint "$UPSTREAM_URL" -o json > surface.json
 jq '{surface_id, status, url: (.access_point.listen_address + .access_point.route)}' surface.json
 ```
+
+A new surface admits no caller, its card included, until it has caller authentication or is public. Open it.
+**Confirm with the user:** anyone who can reach the listener can call this surface.
+
+<!-- e2e: a2a-agent-card -->
+```bash
+SURFACE_ID="$(jq -r .surface_id surface.json)"
+fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json \
+  | jq '{surface_id, access_point_status}'
+```
+
+Expect `access_point_status` `ready`; until then every request gets 503 `This Access Point is not available.`
 
 **Verify.** Fetch the card at both paths. Expect HTTP 200 twice, a `url` that is the surface's URL, not the
 agent's, and an empty list of strings that still name the agent:
@@ -640,7 +715,9 @@ fabric agent-gateway surfaces update "$SURFACE_ID" --set "access_point.a2a=$(cat
 the surface's target is an A2A proxy, whose versions cannot change ([proxies.md](proxies.md)). The request is
 forwarded instead of refused: the surface you changed is not the one the caller reaches; on a `fabric://`
 surface, change the surface on the sending gateway. The undo fails because `a2a-before.json` holds `null`: the
-surface had no block, so undo with `--unset access_point.a2a`.
+surface had no block, so undo with `--unset access_point.a2a`. Every request, the card read included, gets 503 `This Access Point is
+not available.`: the surface has no caller authentication and is not public, so use the caller's credential
+or open it as in the card recipe.
 
 ## Worked example: an A2A agent over HTTPS, end to end
 
@@ -649,7 +726,8 @@ One A2A agent, end to end. Do the steps in order and check each before the next.
 1. **Routing.** In `fabric agent-gateway runtime show surface-routing -o json`, confirm a channel prefix, and that the
    listener you use has its public URL as `external_urls[0]`: the card is rewritten from it.
 2. **Surface.** Create the A2A surface under that prefix, with the agent's `https://` URL as
-   `target.endpoint`: the first-surface recipe in [surfaces.md](surfaces.md).
+   `target.endpoint`: the first-surface recipe in [surfaces.md](surfaces.md). It answers every request with
+   503 until it has caller authentication, so do step 5 before step 3, or open it as in the card recipe.
 3. **Card.** Run the card recipe above. Every URL in the card must be the gateway's. A 401 or 403 is the
    agent's own answer to the card fetch: give the surface the `target.auth` the agent expects
    ([credentials.md](credentials.md)), or serve a public card and point `agent_card_path` at it.
@@ -672,9 +750,9 @@ One A2A agent, end to end. Do the steps in order and check each before the next.
 The same path for an MCP server you run.
 
 1. **Surface.** Create the MCP surface: the quickstart in [SKILL.md](../SKILL.md).
-2. **Version.** Run the version-gate recipe above. If `initialize` comes back with any version other than
-   `2024-11-05`, the server ignored the gateway's request for `2024-11-05`: make it serve `2024-11-05` before
-   you onboard Claude Code or TypeScript SDK clients ([MCP client matrix](#mcp-client-matrix)).
+2. **Version.** Run the version-gate recipe above. If an `initialize` comes back with a version that is none of
+   the four session revisions, make the server answer with one before you onboard Claude Code or TypeScript SDK
+   clients ([MCP client matrix](#mcp-client-matrix)).
 3. **Caller key.** Require an API key ([identity.md](identity.md)).
 4. **Tool allow-list.** Allow only the tools callers need with per-tool policies, and hide the rest
    with MCP Tool Gating ([policies.md](policies.md)). A per-tool deny is HTTP 200 `-32000`; a surface policy
@@ -688,85 +766,84 @@ The same path for an MCP server you run.
 
 ## Paywalled surfaces
 
-A surface can charge per call with x402 or MPP. This covers the operator side only: settlement needs a
-facilitator and funded wallets, so no recipe here settles a payment.
+A surface charges per call by handing the payment, over the fabric, to agent-pay, a paired gateway that takes
+payments. agent-pay owns the price, the accepted x402 and MPP methods, verification and settlement; this gateway decides
+which requests are chargeable and relays agent-pay's answer (`AgentPayPolicy` in `src/config/agent_surface.rs`,
+`src/proxy/handler/agent_pay_gate.rs`). This covers the operator side only: no recipe here takes a payment.
 
-**Shape.** `target.payment_policy` is `{"type":"x402", ...}` or `{"type":"mpp", ...}`, written with the
-`payment` feature. A minimal x402 policy that charges MCP tools whose name
-starts with `premium_`:
+**Payment gateway.** agent-pay is a remote gateway record with `role: "payment"`, listed by
+`fabric agent-gateway api get /v1/payment-gateways -o json` and managed under `/v1/payment-gateways/*` with the
+`payment_gateways.*` permissions. Connecting one (`api post /v1/payment-gateways/connect-via-oob`, the same body
+as a gateway pairing, [g2g.md](g2g.md)) and turning a paired peer into one (`api post
+/v1/gateways/<gateway-id>/payment-role`) need the `agent_pay_delegation` feature flag, off by default, and
+otherwise get 403. A payment gateway exposes none of this gateway's surfaces and is never a `fabric://` route;
+`payment-role` answers 409 while a surface routes to the peer over `fabric://`. agent-pay's administrator
+approves every connection.
+
+**Shape.** `target.payment_policy` (or a variant's override) is `{"type":"agent_pay", ...}`, written with the
+`payment` feature. A policy that charges MCP tools whose name starts with `premium_`:
 
 ```json
 {
-  "type": "x402",
-  "payment_requirements": [
-    { "scheme": "exact", "network": "eip155:84532", "amount": "10000",
-      "asset": "<token-contract>", "recipientId": "<recipient-id>", "maxTimeoutSeconds": 60 }
-  ],
-  "verification_mode": "local",
-  "settlement_mode": "immediate",
-  "mcp_payment_triggers": { "mode": "match", "patterns": ["^premium_"] }
+  "type": "agent_pay",
+  "payment_gateway_id": "<payment-gateway-id>",
+  "payment_surface_id": "<payment-surface-id>",
+  "mcp_payment_triggers": { "mode": "match", "patterns": ["^premium_"] },
+  "timeout_ms": 15000
 }
 ```
 
 ```bash
-fabric agent-gateway surfaces add-feature "$SURFACE_ID" payment --file x402.json
+fabric agent-gateway surfaces add-feature "$SURFACE_ID" payment --file pay.json
 ```
 
-- `recipientId` must exist in `fabric agent-gateway runtime show x402` with an address for that `network`, or the save
-  fails with "Surface payment policy: ... unknown recipient_id".
-- Omitted modes default to `verification_mode: local` and `settlement_mode: deferred`. The dashboard's x402
-  Payment editor does not use those defaults: when it opens on a policy without a verification mode it fills
-  in `"verification_mode": "mock"`, which checks only that the payment names one of the surface's requirements
-  and skips every signature, chain and facilitator check, and `"settlement_mode": "none"`, which settles nothing.
-  A surface paywalled in the dashboard therefore grants access for unpaid credentials until someone changes both.
-- **Requirements bind the payment.** The credential's `accepted` object must repeat one of the requirements the
-  402 challenge issued, exactly: `scheme`, `network`, `asset`, `payTo`, `amount`, and in `extra` the transfer
-  method (`assetTransferMethod`) and the token's signing-domain `name` and `version`. Otherwise the caller gets 400
-  `invalid_payment` `Payment does not match any payment requirement issued for this resource`, in every
-  verification mode (`resolve_payment_requirement` in `src/x402/verification.rs`). A surface with an empty
-  `payment_requirements` list accepts no payment. For `"verification_mode": "signature"`, give each requirement
-  `extra.assetTransferMethod` (`eip3009` or `permit2`), and an `eip3009` one also `extra.name` and
-  `extra.version`.
-- **What is charged.** On MCP, only `tools/call` is ever charged, and only when `mcp_payment_triggers` is
-  set (`all`, `match` or `exclude`); `initialize` and `tools/list` are free. On
-  A2A, nothing is charged unless a method filter names a method: for x402, `a2a_method_filters`, or
-  `a2a_methods` when `a2a_method_filters` is absent; for MPP, `a2a_method_filters` only.
-  Either list matches both spellings of a method, so `message/send` also charges `SendMessage` and
-  `tasks/list` also charges `ListTasks`; a method outside the method table matches only as written.
-  A request whose method the filters cannot read, a body that is not JSON, a JSON-RPC batch or one with no
-  string `method`, is charged whenever the policy has A2A method filters; a request with no body is not. Such a
-  request reaches the paywall only on a surface whose A2A validation is `off`, or on the receiving gateway of a
-  `fabric://` hop, which checks payment without the envelope check. `message_patterns` are literal substrings
-  of the message text, not regular expressions, and x402 reads that text from every part's `text`, whatever its
-  `kind`. The gateway log records the length of the text it checks, not the text, but it names each pattern
-  at INFO and whether the message matched it, so the log shows which requests held a pattern: use no pattern,
-  such as a customer's name, that must stay out of logs.
-- **When it is charged.** The paywall runs after egress vetting, the body-size limit and, on A2A, the
-  version, envelope and shape checks the surface runs, so a malformed or wrong-version call is refused before
-  it is charged. It runs before a `proxy://` target answers, so MCP proxy surfaces are charged too. A
-  `2026-07-28` MCP request is charged later, after the surface policies.
-- **The challenge.** An unpaid x402 call gets 402 with a base64 `PAYMENT-REQUIRED` header and a body with
-  `x402Version: 2` and `accepts`. The payer resends with `PAYMENT-SIGNATURE`. That is the default name:
-  the `headers` block of `x402.json` can rename all three headers, and `fabric agent-gateway runtime show
-  x402` shows the names in use. The docs' `X-Payment` is not read unless it is configured there. On MCP
-  `tools/call` the signature can instead travel as `arguments.payment_signature`, which the gateway
-  removes before forwarding. A payment that fails verification gets 400 `invalid_payment`, not 402.
-- **MPP.** The policy needs `realm` and `secret_key`; write the key as `$SECRET:<secret_id>` so it lives
-  in the secrets store. An unpaid call gets 402 problem+json with one `WWW-Authenticate: Payment`
-  challenge per method; the payer answers with `Authorization: Payment <credential>`. The receipt comes
-  back in the `PAYMENT-RESPONSE` header. A credential that fails verification gets 402
-  `verification-failed` with a fresh challenge and the reason in `detail`; `Invalid challenge ID: HMAC
-  binding verification failed` means this surface's `secret_key` did not issue that challenge. A
-  `secret_key` reference that does not resolve gets 500 `Payment configuration error`, and a policy with
-  no payment method gets 500 `No payment methods configured`.
-- **Delegated paywall.** An x402 policy with `"provider": "agent_pay"`, `payment_gateway_id` and
-  `payment_surface_id` runs no paywall of its own. Every request is relayed to
-  `fabric://<payment_gateway_id>/<payment_surface_id>` after the A2A version, envelope and shape checks and
-  before egress vetting and the body-size limit (a `2026-07-28` MCP request after the surface policies): a
-  2xx there lets the request through with allow-listed receipt headers, a 402 goes back to the caller with
-  allow-listed challenge headers, and anything else is denied, as a 502 for an unexpected status.
-- **Records.** `fabric agent-gateway payments list` and `fabric agent-gateway payments get <ID>` read both ledgers; MPP records
-  cannot be deleted.
+- `payment_surface_id` is a surface on the payment gateway, optionally `<id>$<alias>` for one of its variants;
+  `fabric agent-gateway api get /v1/gateways/payment-providers -o json` lists the payment gateways that expose
+  one. Other fields: `a2a_method_filters`, `require_all` (charge every request), `timeout_ms` (1000 to 120000,
+  15000 by default) and `share_payer_email` (send the caller's email, which agent-pay pseudonymises).
+- Every save fetches the payment surface's manifest over the fabric and stores it as `manifest_snapshot`, so a
+  value you send there is replaced. A manifest that is missing or offers no payment point gets 400
+  `payment_manifest_invalid`; a malformed policy, or a gateway that is not a payment gateway, 400
+  `invalid_payment_policy`; a Target or Transit Point route to `fabric://<payment gateway>/...` 400
+  `fabric_route_to_payment_gateway`. When the payment gateway cannot be reached, the save goes ahead with a
+  `payment_unverified` warning in the answer.
+- A `{"type":"x402"}` or `{"type":"mpp"}` policy that verifies payments on this gateway cannot be saved (400
+  `local_payment_unsupported`), and a surface stored with one enabled answers every request with 503
+  `{"error":"payment_unavailable"}` ([KI-61](known-issues.md)). Move such a surface to an `agent_pay` policy. A stored
+  `{"type":"x402","provider":"agent_pay"}` policy is read as `agent_pay`.
+- **What is charged.** On MCP, `tools/call` whose tool matches `mcp_payment_triggers` (`all`, `match` or
+  `exclude` with regular expressions), and every `tools/call` when the policy names no trigger. On A2A, the
+  methods in `a2a_method_filters`, each with optional `message_patterns`: plain text matched exactly, and
+  case-sensitively, against the message's text parts joined by single spaces, never as a regular expression.
+  With no filter, `message/send` and `message/stream` are charged, in either spelling. A body the filters
+  cannot read is charged. On any other protocol every request is charged. A `GET` or `HEAD` of an agent card or
+  other discovery path is never charged, and a request that is not chargeable makes no call to agent-pay.
+- **When it is charged.** Last, just before forwarding: after gateway and surface policy, per-tool policies
+  and MCP Tool Gating, target authentication and credential delegation, on the direct Access Point, a
+  `fabric://` Target, an MCP or A2A proxy Target, and on fabric receive. A request refused before then is never
+  charged; one that fails after it, such as on an upstream error, keeps its receipt.
+- **The credential.** The caller sends it as `PAYMENT-SIGNATURE` (or the header the appliance's x402
+  configuration names), as `Authorization: Payment <credential>` for MPP, or in the body: on MCP `tools/call`
+  the `payment_signature` (x402) or `payment_credential` (MPP) argument, and on any JSON-RPC request
+  `_meta["org.paymentauth/credential"]` or, on A2A, the message's `metadata`. The gateway removes it before
+  policy and forwarding, whether or not the request is charged. Over a `fabric://` hop the sending gateway
+  drops `Authorization`, so an MPP credential must travel in the body (gateway `docs/PROTOCOLS.md`).
+- **Answers.** An unpaid call gets 402 with agent-pay's challenge headers and body; on MCP and A2A, HTTP 402
+  with JSON-RPC `1001` and `data.challenges` (`-32042` for a session-revision MCP caller). A refused payment is
+  402 with JSON-RPC `1002` (`-32043`) and `data.failure.reason`. A payment held for review is 202
+  `{"status":"held_for_oversight","case_id","reason"}`, or HTTP 200 with JSON-RPC `1003`; the client retries
+  once the case is decided. A paid call is forwarded and its receipt comes back as `PAYMENT-RESPONSE` (x402) or
+  `Payment-Receipt` (MPP), and in the JSON-RPC result's `_meta` or metadata as
+  `org.paymentauth/receipt`. One credential pays for one forwarded request: reusing it gets 402 with reason
+  `payment_already_used`.
+- **Retry or not.** `payment_unconfirmed` (502, 503 or 504, `Retry-After: 2`) means the gateway cannot tell
+  whether agent-pay took the money: send the same request with the same credential within 120 seconds and
+  agent-pay answers it again without charging twice. 409 `payment_in_progress` means the same request is
+  already being charged; retry after `Retry-After`. `payment_unavailable` (502 or 503) means agent-pay was not
+  reached or refused the link, a configuration problem rather than a refused payment; after 5 failures in a
+  row the gateway answers it at once for 30 seconds.
+- **Records.** `fabric agent-gateway payments list` and `fabric agent-gateway payments get <ID>` read the
+  payments ledger, older x402 and MPP records included.
 
 ## Error shapes per protocol
 
@@ -795,8 +872,9 @@ an A2A surface the A2A proxy.
 | A2A policy deny | 403 | JSON `{"error":"Forbidden",...}` | Audit only: [policies.md](policies.md) |
 | A2A rate limit | 429 | problem+json | `detail` |
 | Delegation needs consent, either protocol | 401 | problem+json `consent-required` | `consent_required[].authorization_url`: [credentials.md](credentials.md) |
-| x402 unpaid, bad payment | 402, 400 | `PAYMENT-REQUIRED` header and a JSON x402 body; `{"error":"invalid_payment",...}` sent as `text/plain` | Body |
-| MPP unpaid or failed | 402 | problem+json of a `paymentauth.org` type, `WWW-Authenticate: Payment` | `detail` |
+| Payment, HTTP caller | 402, 202, 409, 502, 503, 504 | agent-pay's challenge, or `{"error":"<reason>",...}` | Headers and body ([Paywalled surfaces](#paywalled-surfaces)) |
+| Payment, MCP or A2A caller | 402, 200, 409, 502, 503, 504 | JSON-RPC `1001` unpaid, `1002` refused, `1003` held (`-32042` and `-32043` for a session-revision MCP caller), `-32603` otherwise | `error.data` |
+| Local `x402` or `mpp` policy stored on the surface | 503 | `{"error":"payment_unavailable"}` | Move the surface to an `agent_pay` policy |
 | AP2 | 501 | "AP2 is experimental and not enabled on this gateway", or with the flag on "AP2 experimental processing failed and request was rejected" | The message |
 
 ## When it fails
@@ -805,12 +883,13 @@ MCP rows first, then A2A, then the card and payments.
 
 | Exact text | Cause | Fix |
 | --- | --- | --- |
-| 400 `-32022` "Unsupported protocol version" right after `initialize` | The client echoes a version the gateway does not serve, such as `2025-06-18`, which the upstream answered with although the gateway asked it for `2024-11-05` | Make the upstream serve `2024-11-05`, or use an MCP proxy |
+| 400 `-32022` "Unsupported protocol version" right after `initialize` | The client echoes a version the gateway does not serve, one of neither the four session revisions nor `2026-07-28`, which the upstream answered with | Make the upstream serve a session revision, or use an MCP proxy |
+| 400 `-32022` on a `2026-07-28` request, `data.supported` listing only the session revisions | The upstream serves only session revisions and refused the request for want of a session | Open a session with `initialize` on a session revision |
 | 400 `-32602` `Modern MCP requests require params._meta`, `Missing io.modelcontextprotocol/protocolVersion`, `Missing io.modelcontextprotocol/clientCapabilities` | A modern header or `_meta` key without the rest of the modern shape | Send a complete `2026-07-28` request, or a `2024-11-05` request with none of them |
 | 400 `-32602` `io.modelcontextprotocol/protocolVersion must be a non-empty string`, `io.modelcontextprotocol/clientCapabilities must be an object`, `io.modelcontextprotocol/clientInfo must contain string name and version fields`, `io.modelcontextprotocol/logLevel must be a defined logging level`, `progressToken must be a string or number` | A modern request whose `params._meta` holds a value of the wrong type | Send each key with the type named |
-| 400 `-32602` `MCP 2024-11-05 cannot use modern per-request metadata or mirrored headers` | A complete modern request (headers and both `_meta` keys) whose `io.modelcontextprotocol/protocolVersion` is `2024-11-05`, or a notification with `Mcp-Method` or `Mcp-Name` and `MCP-Protocol-Version: 2024-11-05` | Drop the modern headers and `_meta` keys and send a plain `2024-11-05` request |
+| 400 `-32602` `MCP <version> cannot use modern per-request metadata or mirrored headers` | A message whose `params._meta` names a session revision as `io.modelcontextprotocol/protocolVersion` | Drop the modern `_meta` keys and send a plain session request |
 | 400 `-32602` `Modern MCP metadata must be in params._meta`, `MCP params must be an object`, `MCP params._meta must be an object`, `<method> requires string params.<name>` | A modern request with metadata at the top level, `params` of the wrong type, or no tool, prompt or resource name | Put `_meta` inside an object `params`, with the name the method needs |
-| 400 `-32602` `MCP canonical _meta must be a JSON object`, `Conflicting MCP metadata aliases for '<k>'`, `Invalid MCP metadata key '<k>'` | `_meta` the gateway cannot normalise, `2024-11-05` requests included | Send `_meta` as an object with each key once |
+| 400 `-32602` `MCP canonical _meta must be a JSON object`, `Conflicting MCP metadata aliases for '<k>'`, `Invalid MCP metadata key '<k>'` | `_meta` the gateway cannot normalise, session requests included | Send `_meta` as an object with each key once |
 | 400 `-32020` `Header <h> must appear exactly once`, `Header <h> contains invalid characters`, `Missing required MCP-Protocol-Version header`, `Missing required Mcp-Method header`, `Mcp-Method header does not match method`, `Missing required Mcp-Name header`, `Mcp-Name header does not match request params`, `MCP-Protocol-Version header does not match params._meta` | A modern request whose headers are missing, repeat or disagree with the body | Send each header once, matching the body |
 | 400 `-32700` `Invalid JSON: <e>`; 400 `-32600` `Modern MCP POST body must be one JSON-RPC object`, `Invalid or missing JSON-RPC version`, `Missing or invalid method`, `MCP request id must be a string or integer` | A modern request whose body is not one well-formed JSON-RPC object | Fix the body |
 | 200 `-32600` `Invalid JSON-RPC request`; 400 with a `2026-07-28` signal | A `Content-Type` without `application/json`, a body without `"jsonrpc": "2.0"`, JSON that is not an object, or keys that repeat or differ only in case at any depth (`method` and `Method`, `params.Name`) | Send `Content-Type: application/json`, a full envelope, and each key once in its exact spelling |
@@ -818,24 +897,24 @@ MCP rows first, then A2A, then the card and payments.
 | 403 `-32600` `Origin is not permitted on this MCP endpoint` | The request's `Origin` is neither the origin of an inbound listener's `external_urls` nor in the surface's `mcp_http.allowed_origins`, whatever the MCP version | Add the exact origin to `mcp_http.allowed_origins`; a request with no `Origin` is not checked |
 | 413 `-32600` `MCP request body exceeds the configured limit`; 431 `-32600` `MCP request headers exceed the configured limit` | The body is over the surface's `mcp_http.max_request_bytes` (1 MiB by default), or the headers over `max_header_bytes` (16 KiB) | Raise the limit in the surface's `mcp_http` |
 | 406 `-32600` `Accept must explicitly permit application/json and text/event-stream`; 415 `-32600` `MCP POST requires one application/json Content-Type with UTF-8 encoding`; 400 `-32600` `Invalid Accept media ranges or quality values` | A `2026-07-28` request without both `Accept` types, or a `2026-07-28` message without one JSON `Content-Type` | Send `Content-Type: application/json` and `Accept: application/json, text/event-stream` |
-| 502 `Invalid modern MCP upstream response` | A `2026-07-28` request whose upstream answered with something other than a valid `2026-07-28` reply, such as a `2024-11-05` result without `resultType` | Serve `2026-07-28` at the upstream, or send `2024-11-05` requests |
+| 502 `Invalid modern MCP upstream response` | A `2026-07-28` request whose upstream answered with something other than a valid `2026-07-28` reply, such as a session revision's result without `resultType` | Serve `2026-07-28` at the upstream, or send session requests |
 | 429 `-32603` `Too many concurrent MCP requests over Fabric`, with `Retry-After: 5` | A `2026-07-28` request to a `fabric://` surface while the sending gateway's Fabric stream caps are full | Retry after the delay; see [g2g.md](g2g.md) for the caps |
 | 504 `Modern MCP upstream response headers timed out` | The upstream took longer than the surface's request timeout to answer a `2026-07-28` request | Raise the surface's request timeout, or speed up the upstream |
 | 405 with `Allow: POST`; 400 `-32020` `MCP-Protocol-Version requires one valid header value` | A `GET` or `DELETE` with `MCP-Protocol-Version: 2026-07-28`, or with that header repeated or unreadable | Send `2026-07-28` requests as POSTs |
 | 405 with `Allow: POST, GET, DELETE, HEAD, OPTIONS`; 400 `-32600` `Only MCP POST requests may carry a body` | A `PUT`, `PATCH` or other method an MCP endpoint does not serve; a body on a `GET`, `DELETE`, `HEAD` or `OPTIONS` | Send MCP requests as POSTs, and a `GET` or `DELETE` with no body |
-| 404 `-32601` `MCP method is not implemented by this proxy` | A `2026-07-28` notification, or a request other than `server/discover`, `tools/list`, `tools/call` or `subscriptions/listen`, on a `proxy://` surface | Use one of those methods, or `2024-11-05` |
+| 404 `-32601` `MCP method is not implemented by this proxy` | A `2026-07-28` notification, or a request other than `server/discover`, `tools/list`, `tools/call` or `subscriptions/listen`, on a `proxy://` surface | Use one of those methods, or a session revision |
 | 422 `JSON-RPC batches are not supported` | A batch array | One object per POST |
 | 422 `Invalid MCP identity presentation` | An identity presentation in `_meta` that fails verification | See [g2g.md](g2g.md) for presentations |
 | 406 "Not Acceptable", for example `Not Acceptable: Client must accept both ...` | The client's `Accept` lacks `text/event-stream`, and the upstream is strict | Send `Accept: application/json, text/event-stream` |
-| The upstream never sees `notifications/initialized` | `2024-11-05` notifications stop at the gateway | Do not make the upstream wait for it before serving requests |
+| The upstream never sees `notifications/initialized` | Session notifications stop at the gateway | Do not make the upstream wait for it before serving requests |
 | Upstream server-to-client notifications never arrive on GET | The GET stream is the gateway's own and carries only gateway messages | Stream inside POST responses instead |
 | The upstream's `sampling/createMessage`, `roots/list` or `elicitation/create` never gets an answer | The client's reply is a POST that gets 202 and stops at the gateway | Do not rely on server-to-client requests behind the gateway |
-| The client receives two `Mcp-Session-Id` headers | The upstream sets its own on `initialize`, and the gateway adds one when it wraps the reply as SSE | Make the upstream stateless, or send `Accept: application/json` |
 | 429 `Too many active SSE sessions` (`text/plain`) | The gateway's GET stream registry is full, or it already holds 10,000 HTTP+SSE sessions (`GET <route>/sse` on `proxy://` and `fabric://` surfaces and standalone MCP proxies) | Close idle streams and sessions |
 | 404 `SSE session not found or expired` | A `proxy://` surface's HTTP+SSE `POST <route>/mcp/messages?session_id=` names a stream that closed or never opened | Open `GET <route>/sse` again and use its `endpoint` ([proxies.md](proxies.md)) |
 | 500 `Invalid MCP HTTP configuration` | The surface's `mcp_http.allowed_origins` holds an entry that is not an exact `http(s)` origin; every MCP request on the surface fails, and the log says `Invalid MCP HTTP configuration: <reason>` | Write each entry as scheme, host and port only, such as `https://app.example.com` |
 | 500 `Invalid MCP metadata configuration` | `target.custom_metadata`, `target.response_custom_metadata` or `access_point.response_custom_metadata` is invalid; every MCP POST on the surface fails | Fix that field ([identity.md](identity.md)) |
 | 400 `Failed to read request body`, or on an MCP surface 400 `-32600` `Failed to read MCP request body` | The request body could not be read: a client disconnect or broken chunking | Retry; check the client or a proxy in front |
+| 503 `This Access Point is not available.` (MCP: JSON-RPC `-32603`; A2A: problem+json), every request including the agent card | The surface's Access Point is closed and authenticates no caller, or derives its DID from an API key it may not use (`access_point_status` `not_ready` on `surfaces get`) | Add caller authentication ([identity.md](identity.md)), or set `access_point.public` to `true` |
 | 422 `Request protocol 'mcp' does not match access point protocol 'a2a'`, or the reverse | An MCP method sent to an A2A surface, or an A2A method (either spelling) to an MCP surface | Use a surface of the caller's protocol |
 | A2A 400 `-32009` `Unsupported A2A protocol version '<v>'` | `A2A-Version` names a version the surface does not accept; on a surface that accepts only `1.0`, such as a new A2A proxy surface, also `0.3` or no header | Send a version from `error.data.supported`, usually `A2A-Version: 1.0`, or, unless the target is an A2A proxy, add `0.3` to the surface's `access_point.a2a.accepted_versions` |
 | A2A 400 `-32602` `Invalid params` | The surface's validation is `full`, and a required A2A field is missing, empty or not allowed in the version the method's spelling belongs to; `error.data.errors[]` names each, up to 20, and `error.data.truncated` marks more | Fix the named fields, with the values of the method's version: `SendMessage` takes `ROLE_USER`, `message/send` takes `user` |
@@ -853,28 +932,27 @@ MCP rows first, then A2A, then the card and payments.
 | 502 `Failed to rewrite agent card URLs`, `Invalid rewritten agent card JSON` | The gateway fetched the card but could not rewrite it; the log line of the same text has the reason | Serve a plain JSON card at `agent-card.json` or `agent_card_path` |
 | Card fetch returns 401 or 403, `Upstream error: <status>` | The agent wants a credential for its card that the surface's `target.auth` does not supply | Give the surface the `target.auth` the agent expects ([credentials.md](credentials.md)), or serve a public card at `agent_card_path` |
 | Card fetch returns 502 `Upstream redirected` | The agent redirects its card path, and a fetch that carries `target.auth` follows no redirect | Point `agent_card_path` at the final path |
-| Card fetch returns 502 `Target authentication failed` | The `target.auth` secret cannot be loaded and `fallback` is `reject` | Fix the secret ([credentials.md](credentials.md)) |
-| The card returns 402 | A local x402 policy is enabled on the surface | Expected: callers pay for the card too |
-| An A2A paywall never charges, or `^buy.*` never matches | `a2a_method_filters` is empty, or patterns are literal substrings | Add a filter per method; use a plain substring |
-| "Surface payment policy: ... unknown recipient_id" | The recipient is not in the x402 configuration | Pick an ID from `fabric agent-gateway runtime show x402` |
-| 400 `invalid_payment` instead of 402 | A payment was sent but failed verification | Check the payload's network, asset and amount |
-| 400 `invalid_payment` `Payment does not match any payment requirement issued for this resource` | The credential's `accepted` differs from every issued requirement, or the surface has no `payment_requirements` | Echo one requirement from the 402 challenge unchanged; give the surface its requirements |
-| The payer's `X-Payment` header is ignored | The gateway reads `PAYMENT-SIGNATURE` unless `x402.json` renames it | Send the header `fabric agent-gateway runtime show x402` names |
-| 402 `verification-failed` with `Invalid challenge ID: HMAC binding verification failed` | The MPP credential answers a challenge this surface's `secret_key` did not issue, or the key changed | Pay the fresh challenge in the same response |
-| 500 `Payment configuration error`; 500 `No payment methods configured`; 500 `Failed to generate payment challenges: <e>` | MPP: the `secret_key` reference does not resolve; the policy has no method; a method cannot be built | Fix the secret or the MPP policy |
-| The remote gateway's 402 reaches the caller, log `MPP auto-pay failed: Private key address mismatch: ...` | `mpp_auto_pay` on a `fabric://` surface: the stored wallet key does not derive the wallet's address | Store the key that belongs to that address |
-| 502 `payment gateway returned unexpected status <n>` | A delegated paywall's payment surface answered neither 2xx nor 402 | Check the payment surface on the remote gateway ([g2g.md](g2g.md)) |
+| Card fetch returns 500 or 503 `Target authentication failed`, `reason` `target_auth_misconfigured` or `target_auth_unavailable` | The surface's target credential cannot be obtained and `fallback` is `reject`: a missing secret or provider (500), or a store or token endpoint that is down (503) | Fix the secret or provider ([credentials.md](credentials.md)) |
+| Card fetch returns 502 `Upstream response is compressed` | The agent compressed its card although the gateway asked for none | Serve the card uncompressed |
+| A paywall never charges an A2A message, or `^buy.*` never matches | `message_patterns` are plain text matched exactly against the message's text, never regular expressions | Use the exact text, or leave `message_patterns` out to charge every message of the method |
+| 400 `local_payment_unsupported` on a surface save | The payment policy is `x402` or `mpp`, verified on this gateway | Write an `agent_pay` policy ([Paywalled surfaces](#paywalled-surfaces)) |
+| 400 `payment_manifest_invalid`, `invalid_payment_policy` or `fabric_route_to_payment_gateway` on a surface save | The payment surface offers no payment point; the policy or its gateway is wrong, or the gateway is not a payment gateway; a route points at the payment gateway | Pick a payment surface from `api get /v1/gateways/payment-providers`; route traffic to another gateway |
+| 503 `{"error":"payment_unavailable"}` on every request | A local `x402` or `mpp` policy is still enabled on the surface, or its payment gateway is not one any more | Move the surface to an `agent_pay` policy that names a payment gateway |
+| 502 or 503 `payment_unavailable` on a chargeable request | agent-pay was not reached, refused the link, or failed 5 times in a row (then for 30 s) | Check the payment gateway with `api post /v1/payment-gateways/<id>/ping` and its pairing ([g2g.md](g2g.md)) |
+| 502, 503 or 504 `payment_unconfirmed` with `Retry-After: 2` | The gateway cannot tell whether agent-pay took the payment | Send the same request with the same credential within 120 seconds |
+| 402 with reason `payment_already_used` | The credential already paid for a forwarded request | Pay again |
+| An MPP credential over a `fabric://` hop is answered as unpaid | The sending gateway drops `Authorization` | Send the credential in the body (`payment_credential` or `_meta`) |
 
 ## Known issues here
 
-- [KI-26](known-issues.md): the MCP version gate accepts `2024-11-05` and `2026-07-28` only.
+- [KI-26](known-issues.md): MCP versions other than the four session revisions and `2026-07-28` get `-32022`.
+- [KI-61](known-issues.md): a surface with a local x402 or MPP payment policy answers 503 `payment_unavailable`.
 - [KI-27](known-issues.md): MCP OAuth discovery only with `sts.mcp_issuer`, and no authorisation-code sign-in.
 - [KI-28](known-issues.md): the A2A proxy speaks only Copilot Direct Line.
 - [KI-29](known-issues.md): on an MCP rate-limit 429, `data.retry_after` is a sentence, not seconds.
 - [KI-48](known-issues.md): the MCP GET stream and `DELETE` are answered before surface policies.
-- [KI-49](known-issues.md): the HTTP+SSE retry drops target auth and logs the body.
+- [KI-49](known-issues.md): the HTTP+SSE retry carries no target auth.
 - [KI-50](known-issues.md): a client's answer to an upstream's request is dropped.
-- [KI-51](known-issues.md): two `Mcp-Session-Id` headers on an SSE-wrapped `initialize`.
 - [KI-16](known-issues.md): A2A delegation with `required_for.tools` never matches.
 
-Sources: [A2A protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/a2a/), [AP2 protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/ap2/), [MCP protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mcp/), [MPP (Machine Payments Protocol)](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mpp/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Payments](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/payments/payments/), [A2A Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/a2a-proxy/), [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/), [Payment element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/payment/); gateway source: `src/proxy/handler.rs`, `src/identity/handlers/surfaces.rs`, `src/surfaces/store.rs`, `src/mcp/request_validation.rs`, `src/mcp/modern_http.rs`, `src/mcp/upstream_versions.rs`, `src/a2a/version.rs`, `src/a2a/validation.rs`, `src/a2a/url_rewriter.rs`, `src/x402/middleware.rs`, `www/default/src/components/surface-builder/elements/payment/PaymentPanel.tsx`, `src/mcp/tool_analyzer.rs`, `www/default/src/components/surface-builder/elements/access-point/a2aSettings.ts`, `www/default/src/components/surface-builder/elements/access-point/AccessPointPanel.tsx`; fabric's `src/commands.rs`, `src/features.rs`.
+Sources: [A2A protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/a2a/), [AP2 protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/ap2/), [MCP protocol](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mcp/), [MPP (Machine Payments Protocol)](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/protocols/mpp/), [Glossary](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/glossary/), [Payments](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/payments/payments/), [A2A Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/a2a-proxy/), [Access Point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/access-point/), [Payment element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/payment/); gateway source: `src/proxy/handler.rs`, `src/identity/handlers/surfaces.rs`, `src/surfaces/store.rs`, `src/mcp/request_validation.rs`, `src/mcp/modern_http.rs`, `src/mcp/upstream_versions.rs`, `src/a2a/version.rs`, `src/a2a/validation.rs`, `src/a2a/url_rewriter.rs`, `src/a2a/streaming.rs`, `src/mcp/modern.rs`, `src/proxy/handler/agent_pay_gate.rs`, `docs/CONFIGURATION_REFERENCE.md`, `www/default/src/components/surface-builder/elements/payment/PaymentPanel.tsx`, `src/mcp/tool_analyzer.rs`, `www/default/src/components/surface-builder/elements/access-point/a2aSettings.ts`, `www/default/src/components/surface-builder/elements/access-point/AccessPointPanel.tsx`; fabric's `src/commands.rs`, `src/features.rs`.

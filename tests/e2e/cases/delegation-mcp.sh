@@ -1,12 +1,20 @@
 # priority: P2
-# The MCP half of "Recipe: per-user delegation, MCP and A2A", then "Recipe: offboard a user or respond to a
-# compromise" (skills/affinidi-agent-gateway/references/credentials.md).
-# setup() starts an MCP upstream and a test IdP on a LAN address (the provider URL check blocks
-# loopback, unless E2E_LOOPBACK_TARGETS lists idp for a gateway that accepts it), creates a caller API key and a surface that authenticates with it. The recipe creates the
-# provider, binds it to one tool, walks the consent flow with curl -L standing in for the browser, then
-# revokes the user. No browser cookie is needed, because the callback reads only the query string, and no
-# identity slot is needed, because the vault keys grants on the surface's config id when the request names
-# no agent DID. One API key stands in for a per-user JWT, because the test IdP serves no JWKS.
+# The MCP half of "Recipe: per-user delegation, MCP and A2A", the one-consent step of "Recipe: limit how
+# long a consent lasts", then "Recipe: offboard a user or respond to a compromise"
+# (skills/affinidi-agent-gateway/references/credentials.md).
+# Needs more than the usual rig:
+# - E2E_LOOPBACK_TARGETS lists idp, for a gateway configured for testing to accept that exact loopback
+#   authorization and token endpoint: the provider check refuses an http authorization endpoint and a
+#   loopback address otherwise.
+# - E2E_PUBLIC_GATEWAY_URL is an https origin, on a host name that is not loopback, that reaches the same
+#   gateway with a certificate curl trusts. It becomes the provider's callback_url. The consent start page
+#   sets a __Host- cookie, which curl keeps only over https, and the callback refuses a sign-in without it.
+# setup() starts an MCP upstream and the test IdP, creates a caller API key and a surface that authenticates
+# with it. The recipe creates the provider, sets its callback_url, binds it to one tool, walks the consent
+# flow with curl standing in for the browser (start page, form POST with Origin, cookie jar), limits the
+# consent, then revokes the user. No identity slot is needed, because the vault keys grants on the surface
+# ID when the request names no agent DID. One API key stands in for a per-user JWT, because the test IdP
+# serves no JWKS.
 
 surface_url() {
     jq -r '.access_point.listen_address + .access_point.route' surface.json
@@ -17,7 +25,30 @@ call_status() {
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d @call.json
 }
 
+# Walk the consent link in the consent-required body $1 as a browser would; print the callback page.
+sign_in() {
+    (
+        umask 077
+        jq -r '"url = \"" + .consent_required[0].authorization_url + "\""' "$1" > again-start.curl
+        jq -r '"url = \"" + (.consent_required[0].authorization_url | sub("\\?.*$"; "")) + "\""' "$1" \
+            > again-continue.curl
+        local origin
+        origin=$(jq -r '.consent_required[0].authorization_url | capture("^(?<o>https://[^/]+)").o' "$1")
+        rm -f again-cookies.txt
+        curl -sS -c again-cookies.txt -K again-start.curl -o again-start.html
+        sed -n 's/.*name="state" value="\([^"]*\)".*/\1/p' again-start.html \
+            | jq -Rr '"data = \"state=" + @uri + "\""' >> again-continue.curl
+        curl -sSL -b again-cookies.txt -c again-cookies.txt -K again-continue.curl -H "Origin: $origin"
+    )
+}
+
 setup() {
+    e2e_loopback_listed idp \
+        || e2e_refuse "E2E_LOOPBACK_TARGETS must list idp for a gateway configured for testing to accept its exact loopback endpoints"
+    case "${E2E_PUBLIC_GATEWAY_URL:-}" in
+        https://*) ;;
+        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be the https origin, not on loopback, that reaches this gateway with a trusted certificate" ;;
+    esac
     start_target mcp MCP_URL
     start_target idp IDP_URL --lan
     fab agent-gateway runtime show surface-routing -o json > routing.json
@@ -46,12 +77,11 @@ setup() {
     IDP_CLIENT_SECRET="e2e-$E2E_RUN_ID-client-secret"
     AUTHORIZE_URL="$IDP_URL/authorize"
     TOKEN_URL="$IDP_URL/token"
-    PUBLIC_GATEWAY_URL=$("$PYTHON" -c 'import os, urllib.parse as u
-p = u.urlsplit(os.environ["GATEWAY"])
-host = os.environ["LAN_HOST"] + (":%d" % p.port if p.port else "")
-print(u.urlunsplit((p.scheme, host, "", "", "")))')
-    USER_HASH=$(printf '%s' "$CALLER_SECRET_ID" | "$PYTHON" -c 'import hashlib, sys
-print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+    PUBLIC_GATEWAY_URL=${E2E_PUBLIC_GATEWAY_URL%/}
+    # The caller identity hash of an api_key caller on a surface with no tenant.
+    USER_HASH=$("$PYTHON" -c 'import hashlib, json, sys
+doc = json.dumps(["api_key", "", None, sys.argv[1]], separators=(",", ":"))
+print(hashlib.sha256(doc.encode()).hexdigest())' "$CALLER_SECRET_ID")
     export SURFACE_ID CALLER_SECRET_ID CALLER_AUTH_HEADER_FILE TOOL_NAME PROVIDER_SLUG IDP_CLIENT_ID \
         IDP_CLIENT_SECRET AUTHORIZE_URL TOKEN_URL PUBLIC_GATEWAY_URL USER_HASH
 }
@@ -60,24 +90,24 @@ verify() {
     local route
     route=$(jq -r .oauth_callback_route routing.json)
     expect_block 1 '"callback_path"'
-    "$PYTHON" - provider.json "$route" <<'PY' || fail "callback_path is not <oauth_callback_route>/<provider_id>" provider.json
+    "$PYTHON" - provider.json "$route" <<'PY' || fail "callback_path is not <oauth_callback_route>/<id>, or callback_url is not the public URL plus it" provider.json
 import json, os, sys
 doc = json.load(open(sys.argv[1]))
-slug = os.environ["PROVIDER_SLUG"]
-sys.exit(0 if doc["provider_id"] == slug and doc["callback_path"] == sys.argv[2] + "/" + slug else 1)
+path = sys.argv[2] + "/" + doc["id"]
+ok = doc["provider_id"] == os.environ["PROVIDER_SLUG"] and doc["callback_path"] == path \
+    and doc["callback_url"] == os.environ["PUBLIC_GATEWAY_URL"] + path
+sys.exit(0 if ok else 1)
 PY
-    pass "the callback path is the configured oauth_callback_route plus the provider id"
+    pass "the callback path ends in the provider's id, and callback_url is set from it by an update"
 
     expect_json 2 'doc[-1]["consent_mode"] == "on_demand" and doc[-1]["required_for"] == {"tools": [env["TOOL_NAME"]]}' \
         "the binding is saved with the tool filter"
     expect_block 3 'HTTP 401'
-    expect_json 3 'doc.get("type") == "https://affinidi.com/atg/errors/consent-required" and doc.get("authorization_url")' \
-        "the first call asks for consent"
-    "$PYTHON" - consent.json <<'PY' || fail "_debug_user_hash is not the SHA-256 of the caller secret_id" consent.json
-import json, os, sys
-sys.exit(0 if json.load(open(sys.argv[1])).get("_debug_user_hash") == os.environ["USER_HASH"] else 1)
-PY
-    pass "the user hash is the bare SHA-256 of the API key's secret_id"
+    expect_json 3 'doc.get("type") == "https://affinidi.com/atg/errors/consent-required" and doc.get("authorization_url", "").startswith(env["PUBLIC_GATEWAY_URL"]) and "/start?" in doc.get("authorization_url", "")' \
+        "the first call asks for consent with the gateway's start page"
+    jq -e 'has("_debug_user_hash") | not' consent.json > /dev/null \
+        || fail "the consent-required body still carries _debug_user_hash" consent.json
+    pass "the consent-required body carries no debug identity fields"
 
     target_requests IDP_URL > idp-requests.json
     "$PYTHON" - idp-requests.json provider.json <<'PY' || fail "the IdP did not get redirect_uri equal to callback_url"
@@ -95,11 +125,13 @@ PY
     expect_block 4 'HTTP 200'
     expect_block 4 "\"user_identity_hash\": \"$USER_HASH\""
 
-    expect_json 5 'isinstance(doc, list) and len(doc) >= 1' "the user holds a grant before revoke-user"
-    expect_block 5 '"revoked": [1-9]'
-    expect_block 5 '^0$'
-    expect_block 6 'HTTP 401'
-    expect_block 6 'consent-required'
+    expect_json 5 'doc.get("consent_expires_at") is not None' "the limited consent has an end"
+
+    expect_json 6 'isinstance(doc, list) and len(doc) >= 1' "the user holds a grant before revoke-user"
+    expect_block 6 '"revoked": [1-9]'
+    expect_block 6 '^0$'
+    expect_block 7 'HTTP 401'
+    expect_block 7 'consent-required'
 
     curl -sS -D headers.txt -o /dev/null -X POST "$(surface_url)" -H @"$CALLER_AUTH_HEADER_FILE" \
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d @call.json
@@ -108,13 +140,27 @@ PY
     fi
     pass "the consent-required 401 has no WWW-Authenticate header"
 
-    # KI-18: the CLI help says (sha256:...), but the direct-path hash has no prefix.
+    # A link whose start POST comes without the page's Origin is refused with the fixed page.
     local code
+    code=$(call_status consent-forged.json)
+    [ "$code" = 401 ] || fail "consent was not asked again (HTTP $code)" consent-forged.json
+    (
+        umask 077
+        jq -r '"url = \"" + .consent_required[0].authorization_url + "\""' consent-forged.json > forged-start.curl
+        jq -r '"url = \"" + (.consent_required[0].authorization_url | sub("\\?.*$"; "")) + "\""' consent-forged.json \
+            > forged.curl
+        curl -sS -K forged-start.curl -o forged-start.html
+        sed -n 's/.*name="state" value="\([^"]*\)".*/\1/p' forged-start.html \
+            | jq -Rr '"data = \"state=" + @uri + "\""' >> forged.curl
+    )
+    curl -sS -K forged.curl -H 'Origin: https://attacker.example.com' > forged.html || true
+    grep -q 'Authorization Failed' forged.html || fail "a start POST from another origin was not refused" forged.html
+    pass "a start POST from another origin is refused with the fixed Authorization Failed page"
+
+    # KI-18: the CLI help says (sha256:...), but the direct-path hash has no prefix.
     code=$(call_status consent-again.json)
     [ "$code" = 401 ] || fail "consent was not asked again (HTTP $code)" consent-again.json
-    (umask 077; jq -r '"url = \"" + .consent_required[0].authorization_url + "\""' consent-again.json \
-        > authorize-again.curl)
-    curl -sSL -K authorize-again.curl > callback-again.html
+    sign_in consent-again.json > callback-again.html
     grep -q 'Authorization Successful' callback-again.html || fail "the second sign-in did not complete" callback-again.html
     fab agent-gateway delegation-vault revoke-user "sha256:$USER_HASH" -o json > revoke-prefixed.json
     jq -e '.revoked == 0' revoke-prefixed.json > /dev/null || fail "a sha256: prefixed hash revoked grants" revoke-prefixed.json

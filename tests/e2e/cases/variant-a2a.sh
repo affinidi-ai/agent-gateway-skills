@@ -1,8 +1,8 @@
 # Variants: the worked example in skills/affinidi-agent-gateway/references/surfaces.md, "Variants". A beta variant
 # created with fabric agent-gateway api and pointed at a second a2a target; `$beta` reaches only that target, the alias-less call
-# reaches the base target, and an unknown alias gets 400.
-# Serial: every variant save runs a full in-process reload that rebinds all listeners, which would
-# disturb cases running in parallel.
+# reaches the base target, and an unknown alias gets 404.
+# Serial: every variant save runs a full in-process reload of every surface, which would disturb cases running
+# in parallel.
 E2E_SERIAL=1
 
 setup() {
@@ -27,12 +27,13 @@ PY
 }
 
 verify() {
-    expect_json 2 'doc.get("alias") == "beta" and doc.get("enabled") is True and doc["overrides"]["target"]["endpoint"] == env["BETA_UPSTREAM_URL"]' \
+    expect_json 2 'doc.get("access_point_status") == "ready"' "the opened surface is ready"
+    expect_json 3 'doc.get("alias") == "beta" and doc.get("enabled") is True and doc["overrides"]["target"]["endpoint"] == env["BETA_UPSTREAM_URL"]' \
         "the beta variant is enabled and overrides the target endpoint"
-    expect_block 3 'echo: via \$beta'
-    expect_block 3 'echo: via base'
-    expect_block 3 "Virtual channel alias 'nope' not found for this channel"
-    expect_block 3 'HTTP 400'
+    expect_block 4 'echo: via \$beta'
+    expect_block 4 'echo: via base'
+    expect_block 4 'No surface variant is served at this URL'
+    expect_block 4 'HTTP 404'
     local beta base
     beta=$(texts_seen A2A_BETA_URL) || fail "could not read the beta target's requests"
     base=$(texts_seen A2A_URL) || fail "could not read the base target's requests"

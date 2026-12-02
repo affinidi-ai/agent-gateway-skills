@@ -1,6 +1,6 @@
 ---
 name: caller-auth-wrong-key
-description: "A wrong caller API key still reaches the upstream; explain why and enforce it."
+description: "A wrong caller API key still reaches the upstream; explain why (a public Access Point) and enforce it."
 tags: [task, identity, policies]
 runs: 3
 max_turns: 15

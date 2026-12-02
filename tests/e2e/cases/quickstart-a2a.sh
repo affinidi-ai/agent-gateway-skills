@@ -12,9 +12,13 @@ setup() {
 
 verify() {
     expect_json 1 'doc.get("status") == "active" and bool(doc.get("surface_id"))' "create stored an active surface"
-    expect_json 2 'isinstance(doc.get("url"), str) and not doc["url"].startswith(env["A2A_URL"]) and doc["url"].rstrip("/").endswith("/" + env["SURFACE_NAME"])' \
+    expect_json 1 'doc.get("access_point_status") == "not_ready"' "a new surface without caller auth is not ready"
+    expect_block 2 'HTTP 503'
+    expect_block 2 'This Access Point is not available\.'
+    expect_json 3 'doc.get("access_point_status") == "ready"' "opening the surface makes it ready"
+    expect_json 4 'isinstance(doc.get("url"), str) and not doc["url"].startswith(env["A2A_URL"]) and doc["url"].rstrip("/").endswith("/" + env["SURFACE_NAME"])' \
         "the card fetched through the gateway advertises the gateway route, not the upstream"
-    expect_block 2 'echo: hello'
+    expect_block 4 'echo: hello'
     target_requests A2A_URL > "$E2E_CASE_DIR/a2a-requests.json"
     "$PYTHON" - "$E2E_CASE_DIR/a2a-requests.json" <<'PY' || fail "the a2a target did not receive the card fetch and one message/send"
 import json, sys
