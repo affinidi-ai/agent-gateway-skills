@@ -314,8 +314,8 @@ reported as an issuer error, and a token used before its `nbf` is refused (`JwtB
 `src/jwt_bearer/validator.rs`). A request with more than one bearer token fails. Accepted algorithms are
 RS256/384/512, ES256/384 and EdDSA.
 
-Remote keys are cached per strategy for the JWKS `Cache-Control: max-age`, 24 hours by default and never less than
-60 s, and nothing evicts them when `jwks_uri` changes. A token whose `kid` the cached keys lack fetches them again
+Remote keys are cached per strategy for the JWKS `Cache-Control: max-age`, 24 hours by default, never less than
+60 s and never more than 24 hours (`MAX_TTL`), and nothing evicts them when `jwks_uri` changes. A token whose `kid` the cached keys lack fetches them again
 at most once a minute (`REFETCH_COOLDOWN` in `src/jwt_bearer/jwks.rs`). The docs say a change applies on the next
 request; the skill follows the source. For a hard cut, create a new strategy and repoint the surfaces. Deleting a
 strategy that a credential provider uses is refused, but surfaces are not checked; their surfaces answer every
@@ -441,8 +441,8 @@ None of them proves anything:
 | Header | What it carries |
 | --- | --- |
 | `X-Gateway-Trace-Id` | the caller's own value when it parses as a UUID, else a fresh one; always a fresh one with `access_point.terminate_trace_id`; correlation only |
-| `x-caller-did` | `anonymous`, unless the surface has a `target.policy` or a caller Trust Check; then the DID the caller put in its own request body or, with a `from_api_key` slot, the DID of the key it presented |
-| `x-caller-identity-source` | `self-presented` when the gateway resolved a managed identity, else `gateway-computed`; never `verified-presentation` |
+| `x-caller-did` | the DID the inbound identity slot resolved for this caller, with or without a policy; else, only when the surface has a request policy or a caller Trust Check, a DID the request asserts; else `anonymous`. Never a Managed Agent DID the surface resolves for itself (`static`, `from_mtls`, `from_api_key`) |
+| `x-caller-identity-source` | `gateway-computed` when the gateway derived the DID (`from_jwt_claim`, `from_api_key`, `x-identity` fields) or the caller is `anonymous`; `self-presented` for a DID the request only asserts; never `verified-presentation`. `gateway-computed` does not mean the caller authenticated as that DID (`CallerIdentity::for_target` in `src/proxy/caller_identity.rs`) |
 
 The caller's headers are forwarded except hop-by-hop headers, `Host`, `Content-Length`, `Cookie`,
 `X-Transit-Token`, `Authorization`, every method's credential header, any header named like the `target.auth` or a
@@ -528,8 +528,12 @@ public Access Point callers whose credential failed beside `from_api_key`, get n
 identity binding VP they put in their request is removed before the target. A `from_jwt_claim` slot refuses a
 caller without a valid token with 401 `Caller credential missing or invalid`, even on a public Access Point.
 `from_api_key` gives each API Key Provider key its own DID, and every holder of a plain `api_key` secret the DID
-of that `secret_id`; a failed or revoked key resolves no identity, and the key's DID replaces any DID in the
-request body.
+of that `secret_id`; a failed or revoked key resolves no identity. For a caller these slots identify, the DID
+its token or key derives replaces any DID in the request body, and the identity presentation or credential it
+put in its request is removed before policy, the target or a peer gateway reads it; an identity binding VP an
+upstream gateway injected stays, as `input.identity_binding` (`caller_proofs_to_drop` in `src/proxy/handler.rs`).
+A token caller that used to send its own presentation is now identified by its token's DID, so its delegated
+grants are no longer found: it consents again, and you revoke the old grants by `id`.
 
 The gateway mints `did:webvh:<SCID>:<domain>:surface:<uuid>` once per identity hash and keeps it in the identity
 store, `_storage/identities` by default. The DID changes:
@@ -689,7 +693,7 @@ on a stored surface that serves callers without verifying a JWT (`from_jwt_claim
 | `reason` (or log) `JWT is not valid yet (nbf)` | the token is used before its `nbf` | check the clocks |
 | `reason` (or log) `More than one bearer token` | the caller sent the token header twice | send one token |
 | 500 `from_jwt_claim requires jwt_bearer source auth on this surface` | a stored surface serves callers without verifying a JWT | add a `jwt_bearer` method |
-| upstream sees `x-caller-did: anonymous` | no `target.policy`, Trust Check or body DID | read the injected VP |
+| upstream sees `x-caller-did: anonymous` | no inbound identity slot resolved a DID for the caller, and no request policy or caller Trust Check with a DID the request asserts | add an inbound identity slot, or read the injected VP |
 | upstream sees two `X-Gateway-Trace-Id` values | the caller sent one ([KI-09](known-issues.md)) | read the last value; close the direct path |
 | `Workload Binding is enabled but the surface has no managed identity source to sign the VP` | no identity slot | add `identity_slots.inbound` |
 | every user consents again after a restart | ephemeral pepper | set `AG_IDENTITY_HASH_PEPPER` |

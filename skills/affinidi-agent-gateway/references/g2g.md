@@ -52,13 +52,16 @@ ping, discovery and publishing go through `fabric agent-gateway api` ([fabric.md
 
 ## What the mediator needs
 
-The gateway checks no mediator version; the docs ask for 0.17.x or later. A link lives on one mediator, the
+The gateway checks no mediator version, but its messaging client is built for mediator 0.33.1, and an older one
+cannot complete the handshake between gateways: use 0.33.1 or later. A link lives on one mediator, the
 inviter's: GW-A's connection points for it use the mediator the invitation was created on, and GW-B's use the
 mediator its `oob_url` names. Each gateway sends its messages straight to that mediator, which delivers them
-to the other side's account there. With the experimental `mediator_federation` feature flag on (off by
-default), `connect-via-oob` also takes `acceptor_mediator_id`, an active mediator GW-B has registered, for
-GW-B's own side of the link; each gateway then sends to the other through its own mediator, which forwards the
-message (`docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`). Without the flag that field is refused with 400.
+to the other side's account there. `connect-via-oob` also takes `acceptor_mediator_id`, an active mediator
+GW-B has registered, for GW-B's own side of the link; each gateway then sends to the other through its own
+mediator, which forwards the message (`docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`). Requests between gateways on
+different mediators arrive only when both mediators relay, from mediator v0.33.2, and Fabric stream frames
+always go straight to the sender's mediator, so they do not reach a gateway homed on another one
+(`DidCommFrameSink::send` in `src/proxy/fabric_stream/transport.rs`).
 
 - Both gateways must reach the URLs in the mediator's DID document. The accepting gateway also fetches the
   invitation's `oob_url` under its strictest egress rule, which refuses loopback, private (RFC 1918),
@@ -223,8 +226,8 @@ gateway which mode a mediator runs. Pairing through one stops after each side mi
 the mediator's administrator admits them (`src/gateways/mediator_access.rs`, gateway `docs/FABRIC.md`). Use
 this instead of [Connect two gateways](#connect-two-gateways) when that recipe's `connection-points create`
 or `connect-via-oob` fails because the mediator refuses a DID; on a mediator that admits every DID, the pause
-ends at the first continue. This recipe is read from the source and not yet run on a live gateway: check each
-answer against the expected one before the next step.
+ends at the first continue. GW-A's half of this recipe has run on a live gateway; GW-B's half is read from the source, so check each of
+its answers against the expected one before the next step.
 
 **Confirm with the user:** as for [Connect two gateways](#connect-two-gateways), the peer gets a secret that
 lets its gateway connect.
@@ -269,8 +272,8 @@ rm -f accept.json
 jq '{id: .gateway.id, status: .gateway.status, dids: [.mediator_access.dids[] | {role, did}]}' accept-out.json
 ```
 
-Give the mediator's administrator the `temporary` and `permanent` DIDs the answer lists (with mediator
-federation, each names its own mediator). Once they are admitted, continue on GW-B:
+Give the mediator's administrator the `temporary` and `permanent` DIDs the answer lists (with
+`acceptor_mediator_id`, each names its own mediator). Once they are admitted, continue on GW-B:
 
 ```bash
 PEER_ID="$(jq -r .gateway.id accept-out.json)"
@@ -682,8 +685,8 @@ presentation another gateway issued.
 
 | Where | What runs | `input.gateway` |
 | --- | --- | --- |
-| Calling gateway, `fabric://` send | The surface's target policy, only if an engine is compiled ([KI-11](known-issues.md)) | `direction: "outbound"`, `target_id` = the `did` of the remote record on this gateway |
-| Receiving gateway | Appliance-wide gateway policy, then the **self** gateway policy, then the appliance-wide surface policy and the target surface's policy; a surface with OPA on and no compiled policy denies | `direction: "inbound"`, `source_id` = the `did` of the sender's record on this gateway |
+| Calling gateway, `fabric://` send | The gateway caller rule, before anything crosses Fabric; then the surface's target policy, only if an engine is compiled ([KI-11](known-issues.md)) | `direction: "outbound"`, `target_id` = the `did` of the remote record on this gateway |
+| Receiving gateway | Appliance-wide gateway policy, then the **self** gateway policy, then the gateway caller rule on the caller the message names, then the appliance-wide surface policy and the target surface's policy; a surface with OPA on and no compiled policy denies | `direction: "inbound"`, `source_id` = the `did` of the sender's record on this gateway |
 | A remote gateway record's policy | Stored and never evaluated ([KI-22](known-issues.md)) | none |
 
 - `target_id` and `source_id` are the `did` on the peer's record once it is `active`: the DID of the connection

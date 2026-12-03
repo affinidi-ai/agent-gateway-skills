@@ -150,9 +150,11 @@ The map is `rbac.json` on the appliance (the file `[config_files] rbac` in `conf
 these defaults and read once at startup; `fabric agent-gateway runtime reload` does not re-read it, so a change
 needs file access and a restart. An `[rbac]` table in `config.toml` is ignored. The example `rbac.json` is not
 these defaults: it lowers `gateways.edit`, `gateways.delete`, `trust_registries.edit`,
-`trust_registries.delete` and `payments.edit` to `poweruser`. A file that cannot be loaded leaves the
-defaults, with only a warning in the log (`Failed to load RBAC config from <path>`), and a role value other
-than the three names (`admin`, say) denies that feature to everyone.
+`trust_registries.delete` and `payments.edit` to `poweruser`. Only a missing file leaves the defaults, with a
+warning in the log. A file that cannot be read or parsed, or that gives a feature a role other than
+`administrator`, `poweruser` or `user` in lower case (`Administrator` or `admin`, say), stops boot with
+`Failed to load RBAC config: ...` naming the feature (`load_rbac_config_or_default` in
+`src/config/rbac_config.rs`).
 `fabric agent-gateway api get /v1/permissions -o json` shows what the current token may do: `true` or `false`
 for each feature name it lists (it leaves out `config.reload`, `storage.admin`, `identity.issue` and
 `certificates.edit`), after its role and scopes; any token may read it, whatever its scopes. Check it before
@@ -484,4 +486,4 @@ In [known-issues.md](known-issues.md): [KI-34](known-issues.md),
 [KI-40](known-issues.md), [KI-41](known-issues.md),
 [KI-42](known-issues.md).
 
-Sources: [Deploy Agent Gateway appliance](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/deploy-agent-gateway-appliance-portal/), [Settings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/settings/); gateway source: `src/auth_manager/middleware.rs`, `src/auth_manager/route_scopes.rs`, `src/access_tokens/handlers.rs`, `src/access_tokens/store.rs`, `src/rbac/mod.rs`, `src/auth_manager/resource_scope.rs`, `src/identity/router.rs`, `src/auth/cli_login.rs`, `src/auth/oidc/config.rs`, `src/authorities/handlers.rs`, `src/integrations/definitions/integration.rs`, `www/default/src/pages/SecretsPage.tsx`; fabric's `src/commands.rs`, `src/config.rs`, `src/credentials.rs`, `src/client.rs`, `src/browser_login.rs`, `src/tables.rs`.
+Sources: [Deploy Agent Gateway appliance](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/deploy-agent-gateway-appliance-portal/), [Settings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/settings/); gateway source: `src/auth_manager/middleware.rs`, `src/auth_manager/route_scopes.rs`, `src/access_tokens/handlers.rs`, `src/access_tokens/store.rs`, `src/rbac/mod.rs`, `src/config/rbac_config.rs`, `src/auth_manager/resource_scope.rs`, `src/identity/router.rs`, `src/auth/cli_login.rs`, `src/auth/oidc/config.rs`, `src/authorities/handlers.rs`, `src/integrations/definitions/integration.rs`, `www/default/src/pages/SecretsPage.tsx`; fabric's `src/commands.rs`, `src/config.rs`, `src/credentials.rs`, `src/client.rs`, `src/browser_login.rs`, `src/tables.rs`.

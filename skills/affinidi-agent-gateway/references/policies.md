@@ -65,10 +65,13 @@ A direct inbound request runs these steps in order, and the first deny is final:
 
 1. appliance-wide gateway plane, then the gateway policy (403 problem+json);
 2. per-tool MCP policies, on `tools/call` only (HTTP 200, `-32000`);
-3. Access Point `inbound_policy`, then the appliance-wide surface plane, then `target.policy` (403 JSON, or HTTP
+3. the gateway caller rule (`caller_deny`), once the caller's identity is resolved and before the caller-leg Trust
+   Check: appliance-wide members, then the gateway's own (403 problem+json, as step 1;
+   [Gateway and appliance-wide planes](#gateway-and-appliance-wide-planes));
+4. Access Point `inbound_policy`, then the appliance-wide surface plane, then `target.policy` (403 JSON, or HTTP
    200 `-32001` on `tools/call`);
-4. MCP Tool Gating on `tools/call`;
-5. forward upstream, then the `tools/list` filter and the response policy.
+5. MCP Tool Gating on `tools/call`;
+6. forward upstream, then the `tools/list` filter and the response policy.
 
 - A `2026-07-28` request to a `proxy://` target runs every step, as for an `http(s)` target. A `2024-11-05` request
   runs step 1, then `inbound_policy` and `target.policy`, then the per-tool policies and MCP Tool Gating on
@@ -625,6 +628,36 @@ then each of `policy_definition_ids` are evaluated, first deny wins; `"enabled":
 null}` stops enforcement. One member that fails to compile denies everything
 ([KI-23](known-issues.md)). If it is default-deny, give it an `input.sts` rule, or STS stops issuing tokens.
 
+**Caller rule.** A gateway definition, the self gateway's or an appliance-wide one, may also define
+`caller_deny`, a set of reasons to refuse the caller, so that one policy refuses unproven callers of every
+surface:
+
+```rego
+package gateway.policy
+
+default allow := true
+
+caller_deny contains "caller identity not proven" if {
+    not input.extension_identity.verified
+}
+```
+
+`allow` runs where it always did, before the caller is identified. `caller_deny` runs once the caller's identity is
+resolved, before the caller-leg Trust Check and every surface policy, on direct requests, on the sending gateway of
+a `fabric://` target and on Fabric receive. It sees `input.extension_identity` and `input.agent` (`did`,
+`did_verified`, `did_verification`, `identity_issuer_did`), but no `trust_check_results`. An empty set allows; any
+reason denies, finally; a value that is not a set of strings, or an evaluation error, denies. Appliance-wide
+members run first, and a `monitor_only` one only logs `monitor-only appliance-wide caller rule would deny`. The
+caller gets 403 `Request blocked by gateway policy`, or `Request blocked by appliance-wide policy`, never the
+reasons; with `policy_decision` audit on
+([operations.md](operations.md#turn-on-audit-events-without-switching-others-off)), its record has scope `gateway`,
+`stage: "caller"` and the reasons, sorted, in `deny_reason`. It does not run on MCP `GET` and `DELETE` streams, on a `2024-11-05` request to a `proxy://`
+target, on the Legacy SSE `GET /sse` open of a `fabric://` MCP target, on Transit Points or on public discovery
+reads, so a surface on those paths keeps its own rule; STS checks only `allow`. Simulating a gateway definition
+(`/v1/policy-definitions/<id>/simulate`) returns the result as `caller_rule` (`allow`, `reason`). A policy without `caller_deny` changes nothing
+(`check_gateway_caller_rule` in `src/proxy/handler.rs`, `evaluate` in `src/policies/caller_rule.rs`,
+`enforce_gateway_caller_rule_for_fabric` in `src/gateways/connection_points/message_processor.rs`).
+
 **Appliance-wide.** `fabric agent-gateway api get /v1/policy-assignments > assign.json`, edit, then
 `fabric agent-gateway api put /v1/policy-assignments --file assign.json`. The PUT replaces the whole
 `{"assignments": {"gateway": [{"policy_id": "<id>", "monitor_only": true}], "agent_surface": []}}`, and an enforced
@@ -777,4 +810,4 @@ deny_reason := sprintf("A2A method %v is not allowed on this surface", [input.a2
 [KI-47](known-issues.md).
 Details and workarounds: [known-issues.md](known-issues.md).
 
-Sources: [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [OPA policies reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/opa-policies/), [Apply OPA policies to your gateway and surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-opa-policies/), [Apply policy to outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-policy-to-outbound-calls/), [Control MCP tool access with per-tool policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/control-mcp-tool-access-with-per-tool-policies/), [Use JWT claims to control access to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/use-jwt-claims-to-control-access-to-a-surface/), [Validate bearer tokens on a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/validate-bearer-tokens-on-a-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/); gateway source: `src/proxy/handler.rs`, `src/proxy/handler/response_policy.rs`, `src/proxy/response_policy.rs`, `src/identity/handlers/policy_definitions.rs`, `src/proxy/outbound_handler.rs`, `src/surface_context/mod.rs`, `src/config/agent_surface.rs`, `src/policies/opa.rs`, `src/policies/surface_manager.rs`, `src/policies/gateway_manager.rs`, `src/policies/input_capture.rs`; fabric's `src/commands.rs`, `src/tool_gate_preview.rs`.
+Sources: [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [OPA policies reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/opa-policies/), [Apply OPA policies to your gateway and surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-opa-policies/), [Apply policy to outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-policy-to-outbound-calls/), [Control MCP tool access with per-tool policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/control-mcp-tool-access-with-per-tool-policies/), [Use JWT claims to control access to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/use-jwt-claims-to-control-access-to-a-surface/), [Validate bearer tokens on a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/validate-bearer-tokens-on-a-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/); gateway source: `src/policies/caller_rule.rs`, `src/proxy/handler.rs`, `src/proxy/handler/response_policy.rs`, `src/proxy/response_policy.rs`, `src/identity/handlers/policy_definitions.rs`, `src/proxy/outbound_handler.rs`, `src/surface_context/mod.rs`, `src/config/agent_surface.rs`, `src/policies/opa.rs`, `src/policies/surface_manager.rs`, `src/policies/gateway_manager.rs`, `src/policies/input_capture.rs`; fabric's `src/commands.rs`, `src/tool_gate_preview.rs`.

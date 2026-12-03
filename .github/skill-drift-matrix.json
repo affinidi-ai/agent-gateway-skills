@@ -1,10 +1,10 @@
 {
   "baseline": {
-    "docs_read": "2026-12-01",
+    "docs_read": "2026-12-03",
     "fabric": "0.1.5",
     "fabric_cli": "37fcc3d1ea70e42a71a3cf7e99a8f2b3ffcca1d3",
-    "gateway": "1.0.10",
-    "agent_gateway": "782e80982d82abb3f3fc4b73dee056ff17c777b9"
+    "gateway": "1.0.11",
+    "agent_gateway": "bccd37db21c7c062bedf9bcfd7f69baff4ae1cbe"
   },
   "pages": {
     "skills/affinidi-agent-gateway/SKILL.md": {
@@ -327,6 +327,7 @@
         "src/protocols/extensions.rs",
         "src/proxy/fabric_forward.rs",
         "src/proxy/fabric_stream/mod.rs",
+        "src/proxy/fabric_stream/transport.rs",
         "src/proxy/handler.rs",
         "src/proxy/outbound_handler.rs",
         "src/rbac/mod.rs",
@@ -566,6 +567,7 @@
         "affinidi-trust-fabric-cli/src/features.rs",
         "config/examples/config.example.toml",
         "config/examples/gateway.example.json",
+        "docs/SOURCE_AUTH.md",
         "src/a2a/errors.rs",
         "src/a2a/methods.rs",
         "src/a2a/version.rs",
@@ -600,6 +602,7 @@
         "src/config/metrics_config.rs",
         "src/config/network.rs",
         "src/config/proxy.rs",
+        "src/config/rbac_config.rs",
         "src/config/types.rs",
         "src/config/vta.rs",
         "src/credential_providers/handlers.rs",
@@ -727,6 +730,7 @@
         "src/mcp/tool_analyzer.rs",
         "src/mcp_proxies/handlers.rs",
         "src/observability/policy_audit.rs",
+        "src/policies/caller_rule.rs",
         "src/policies/gateway_manager.rs",
         "src/policies/global_policy.rs",
         "src/policies/input_capture.rs",

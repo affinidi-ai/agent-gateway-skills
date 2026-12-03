@@ -4,10 +4,10 @@ description: Configure, verify and debug an Affinidi Agent Gateway with the fabr
 license: Apache-2.0
 compatibility: Needs the fabric CLI, jq and curl, unzip to read downloaded logs, and network access to the gateway's management API and data-plane listeners.
 metadata:
-  gateway: "1.0.10"
-  gateway_commit: "782e80982d82"
+  gateway: "1.0.11"
+  gateway_commit: "bccd37db21c7"
   fabric: "0.1.5"
-  checked: "2026-12-01"
+  checked: "2026-12-03"
 ---
 
 # Affinidi Agent Gateway
@@ -24,7 +24,7 @@ target: Agent Stream governs model-provider calls.
 
 ## Check what you are talking to
 
-Reviewed against gateway 1.0.10 and fabric 0.1.5 (December 2026).
+Reviewed against gateway 1.0.11 and fabric 0.1.5 (December 2026).
 
 ```bash
 fabric --version

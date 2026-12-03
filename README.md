@@ -219,13 +219,12 @@ that directory.
 
 ### Tested with
 
-| Agent | Version | Plugin | `gh skill` |
-| --- | --- | --- | --- |
-| Claude Code | 2.1.303 | install, update, install at a tag, removal | install from a local clone, user scope |
-| GitHub Copilot CLI | 1.0.98 | install, update, install at a tag, removal | install from a local clone, user scope |
+| Agent | Version | Checked | Plugin | `gh skill` |
+| --- | --- | --- | --- | --- |
+| Claude Code | 2.1.335 | 2026-12-03, gh 2.101.0 | install, update, install at a tag, removal | install from a local clone, user scope |
+| GitHub Copilot CLI | 1.0.98 | 2026-10-21, gh 2.102.0 | install, update, install at a tag, removal | install from a local clone, user scope |
 
-The checks ran on 2026-10-21 with gh 2.102.0, each agent in its own throwaway configuration, with a local clone
-standing in for the GitHub repository. Both agents read the plugin from the same manifests in `.claude-plugin/`;
+Each agent ran in its own throwaway configuration, with a local clone standing in for the GitHub repository. Both agents read the plugin from the same manifests in `.claude-plugin/`;
 Copilot CLI finds them through its documented
 [file locations](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#file-locations).
 
