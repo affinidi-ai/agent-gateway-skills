@@ -230,17 +230,33 @@ Expect `Tool 'echo' is not allowed by policy: Missing credential: API key not fo
 two calls: nothing is forwarded. Other MCP methods are refused with HTTP 403 `Agent trust policy denied the
 request` and no reason.
 
-**Undo.** Show it, never run it with the change. **Confirm with the user:** without the method a closed surface
-refuses every call with 503, and a public one admits every caller. Close the surface first, detach the policy,
-and delete it only once detached ([KI-10](known-issues.md)).
+**Undo.** Show it, never run it with the change. It returns the surface to what `before.json` recorded.
+**Confirm with the user:** a surface that was public, or was stored with neither `public` nor caller
+authentication, admits every caller again; one that was closed gets back the method it had, or, with none,
+refuses every call with 503. A surface stored without `public` is set to the value that behaves the same, `true`
+without caller authentication and `false` with it. A surface that was closed is closed first, so it is never
+public without the method. Delete the policy only once detached ([KI-10](known-issues.md)). A `target.policy` in
+`before.json` means the change replaced it: attach that one again instead of removing the policy.
 
 ```bash
-fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=false
-fabric agent-gateway surfaces remove-feature "$SURFACE_ID" policy
-fabric agent-gateway surfaces remove-feature "$SURFACE_ID" caller-auth
+SURFACE_ID="${SURFACE_ID:?set SURFACE_ID}"
+WAS_PUBLIC="$(jq -r '.access_point | if .public == null then .caller_authentication == null else .public end' before.json)"
+[ "$WAS_PUBLIC" = true ] || fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=false > /dev/null
+fabric agent-gateway surfaces remove-feature "$SURFACE_ID" policy > /dev/null
+if jq -e '.access_point.caller_authentication != null' before.json > /dev/null; then
+  jq '.access_point.caller_authentication' before.json > caller-auth.before.json
+  fabric agent-gateway surfaces add-feature "$SURFACE_ID" caller-auth --file caller-auth.before.json > /dev/null
+else
+  fabric agent-gateway surfaces remove-feature "$SURFACE_ID" caller-auth > /dev/null
+fi
+[ "$WAS_PUBLIC" = true ] && fabric agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true > /dev/null
 fabric agent-gateway policies delete "$POLICY_ID"
 fabric agent-gateway secrets delete "$KEY_SECRET_ID"
+fabric agent-gateway surfaces get "$SURFACE_ID" -o json \
+  | jq '{public: .access_point.public, access_point_status, caller_authentication: .access_point.caller_authentication}'
 ```
+
+Compare the last output with `before.json`: `public` as above, and the same `caller_authentication`.
 
 **If it fails.** Every call 503 `This Access Point is not available.` with `access_point_status` `not_ready`
 means the method was not saved, so the closed surface has no caller authentication. With `access_point_status`
@@ -529,9 +545,10 @@ identity binding VP they put in their request is removed before the target. A `f
 caller without a valid token with 401 `Caller credential missing or invalid`, even on a public Access Point.
 `from_api_key` gives each API Key Provider key its own DID, and every holder of a plain `api_key` secret the DID
 of that `secret_id`; a failed or revoked key resolves no identity. For a caller these slots identify, the DID
-its token or key derives replaces any DID in the request body, and the identity presentation or credential it
-put in its request is removed before policy, the target or a peer gateway reads it; an identity binding VP an
-upstream gateway injected stays, as `input.identity_binding` (`caller_proofs_to_drop` in `src/proxy/handler.rs`).
+its token or key derives replaces any DID in the request body, and the identity credential it put in its request
+is removed before policy, the target or a peer gateway reads it. An identity binding VP in the body stays, whoever
+added it, and reaches policy as `input.identity_binding` (`caller_proofs_to_drop` and `CallerProofDrop` in
+`src/proxy/handler.rs`).
 A token caller that used to send its own presentation is now identified by its token's DID, so its delegated
 grants are no longer found: it consents again, and you revoke the old grants by `id`.
 
@@ -722,4 +739,4 @@ on a stored surface that serves callers without verifying a JWT (`from_jwt_claim
 [KI-01](known-issues.md), [KI-09](known-issues.md), [KI-10](known-issues.md), [KI-14](known-issues.md), [KI-15](known-issues.md),
 [KI-27](known-issues.md), [KI-34](known-issues.md), [KI-54](known-issues.md); see [known-issues.md](known-issues.md).
 
-Sources: [Caller context binding](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/caller-context-binding/), [Agent identity and DIDs](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/identity/), [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [Workload binding](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/workload-binding/), [Create your first surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/create-first-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/), [Limit surface access by agent identity](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/limit-surface-access-by-agent-identity/), [Restrict surface access with API key authentication](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/restrict-surface-access-with-api-key/), [Configure GW-to-GW authentication and routing](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/g2g-authentication-and-routing/), [Configure per-caller Credential Delegation](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/configure-per-caller-credential-delegation/), [API keys](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/api-keys/), [JWT Verification Strategies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/jwt-verification-strategies/), [Caller Context element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/caller-context/), [Identity element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/identity/), [STS Clients](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/sts-clients/); gateway source: `src/config/agent_surface.rs`, `src/source_auth/errors.rs`, `src/identity/handlers/surface_tenancy.rs`, `src/source_auth/middleware.rs`, `src/proxy/caller_identity.rs`, `src/jwt_bearer/validator.rs`, `src/protocols/protected_resource.rs`; fabric's `src/commands.rs`, `src/features.rs`.
+Sources: [Caller context binding](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/caller-context-binding/), [Agent identity and DIDs](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/identity/), [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [Workload binding](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/workload-binding/), [Create your first surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/create-first-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/), [Limit surface access by agent identity](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/limit-surface-access-by-agent-identity/), [Restrict surface access with API key authentication](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/restrict-surface-access-with-api-key/), [Configure GW-to-GW authentication and routing](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/g2g-authentication-and-routing/), [Configure per-caller Credential Delegation](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/configure-per-caller-credential-delegation/), [API keys](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/api-keys/), [JWT Verification Strategies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/jwt-verification-strategies/), [Caller Context element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/caller-context/), [Identity element](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/identity/), [STS Clients](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/authentication/sts-clients/); gateway source: `src/config/agent_surface.rs`, `src/source_auth/errors.rs`, `src/identity/handlers/surface_tenancy.rs`, `src/source_auth/middleware.rs`, `src/proxy/caller_identity.rs`, `src/proxy/handler.rs`, `src/jwt_bearer/validator.rs`, `src/protocols/protected_resource.rs`; fabric's `src/commands.rs`, `src/features.rs`.

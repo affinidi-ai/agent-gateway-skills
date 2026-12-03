@@ -143,12 +143,25 @@ Keys with no value are absent, never `null`, except `error` inside each `trust_c
 | `transit` | `caller`: the end user the transit token names, `{verified, verification, identity_source, user_identity_hash, did, fields, fabric}`; `client`: the client the Transit Point verified, `{verification, method, user_identity_hash, subject}` | no | no | no | yes, on every Transit Point evaluation |
 | `mcp` | `method`, `tool_name`, `params`, more on a `2026-07-28` request (below) | MCP surfaces | MCP surfaces | MCP surfaces | MCP surfaces |
 | `a2a` | `method` as the caller spelled it, `method_canonical`, `message` | A2A surfaces | A2A surfaces | A2A surfaces | A2A surfaces |
-| `agent` | trust-registry context, `did`, `did_verified`, `did_verification` | yes | yes, `did` as sent | yes, `did` falls back to `extension_identity.did` | the target agent |
+| `agent` | trust-registry context, `did`, `did_verified`, `did_verification` | yes, with no `did` under a credential slot (below) | yes, `did` as sent, except under a credential slot (below) | yes, `did` falls back to `extension_identity.did` | the target agent |
 | `extension_identity` | `did`, `identity_hash` (absent for a DID used as given), `verified`, `verification` (`vp`, `vp_unanchored`, `source_auth` or `unverified`) | no | yes | yes | the managed agent, when it has an identity; scope an inbound-only rule with `not input.transit` |
 | `payment` | `{required, rail, amount, currency}`, the last three only when set: whether the request is chargeable; payment is taken after policy | yes | yes | yes | no |
 | `identity_binding` | binding results | no | yes | yes | no |
 | `trust_check_results` | Trust Check outcomes, as `caller` and `target` lists, plus `managed_agent` on a Transit Point ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)) | not set (the Trust Check runs later) | yes | yes | yes |
 | `metadata` | never set ([KI-24](known-issues.md)) | | | | |
+
+- With a `from_jwt_claim` or `from_api_key` inbound identity slot, the gateway never takes the caller's DID from
+  the request body. The gateway policy runs before identity resolution, so there `input.agent` has no `did` and
+  none of the body's trust-registry, provider, authority, issuer or Agent DNA claims. The gateway caller rule,
+  the caller-leg Trust Check, `inbound_policy` and `target.policy` see the DID the token or key derives, or none
+  for a caller the slot leaves unidentified, and the body's claims only when the body named that same DID
+  (`bind_credential_caller_did` in `src/proxy/handler.rs`, `AgentContext::bind_caller_did` in
+  `src/surface_context/mod.rs`). In the reviewed version this holds for `from_jwt_claim` too: a gateway rule such
+  as `input.agent.did == "did:web:partner.example"` that matched a DID the caller sent now denies every caller,
+  and a caller-leg Trust Check reading `provider_did` or `trust_registry_did` fails with
+  `TRUST_REGISTRY_METADATA_UNAVAILABLE` unless the body names the derived DID
+  ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)). Test `input.source_auth` in the gateway policy, and the
+  derived DID after it.
 
 - For a `2024-11-05` request to a `proxy://` target the input carries only `http`, `gateway`, `channel`,
   `source_auth`, `mcp`, `payment`, `agent` and `trust_check_results`, and `agent` is always built. The `did`

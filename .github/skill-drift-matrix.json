@@ -287,6 +287,7 @@
         "affinidi-trust-fabric-cli/src/commands.rs",
         "affinidi-trust-fabric-cli/src/tables.rs",
         "config/examples/gateway.example.json",
+        "docs/DEPLOYMENT_REQUIREMENTS.md",
         "docs/FABRIC.md",
         "docs/MCP_METADATA.md",
         "docs/PER_GATEWAY_MEDIATOR_FEDERATION.md",

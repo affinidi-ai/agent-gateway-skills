@@ -35,8 +35,7 @@ fabric agent-gateway api get /v1/version -o json
 - `fabric` not found: stop and ask the user to install it. Any other failure: read [fabric.md](references/fabric.md).
   Use only fabric's own connection: never search files for another gateway or a token.
 - If fabric's version or the gateway's `.version` differs from the line above, tell the user once.
-- Check `fabric agent-gateway <command> --help` before you use any command or flag this skill names, even when the
-  versions match.
+- Check `--help` for any command or flag this skill names before you use it, even when the versions match.
 - When a live response or `--help` contradicts this skill, trust the live system, then gateway source, then the
   docs ([sources.md](references/sources.md)); tell the user which claim looks stale.
 
@@ -52,8 +51,8 @@ fabric agent-gateway surfaces list -o json
 
 ## Safety rules
 
-1. **Read before you write.** Save the object first, for example `fabric agent-gateway surfaces get <id> -o json > before.json`,
-   and the same for policies, providers and proxies: that file is your undo.
+1. **Read before you write.** Save the object first, as in `fabric agent-gateway surfaces get <id> -o json > before.json`,
+   and likewise policies, providers and proxies: that file is your undo.
 2. **Stored is not serving.** A 2xx means only that the gateway saved the document. Finish every change with its
    Verify block.
 3. **Deletes run immediately.** Almost every `delete` and `remove-feature` runs with no prompt and no undo. Name
@@ -132,7 +131,7 @@ In order, with what a deny answers at each stage ([policies.md](references/polic
 7. The A2A checks in `access_point.a2a` (version `-32009`, envelope, shape: 400), a payment through
    `agent_pay` (a local x402 or MPP policy: 503 `payment_unavailable`), egress vetting (403), body size (413).
 8. Per-tool MCP policy on `tools/call` (200 `-32000`).
-9. Identity resolution and the caller-leg Trust Check.
+9. Identity resolution, gateway caller rule (403 problem+json), caller-leg Trust Check.
 10. Access Point `inbound_policy`, the appliance-wide surface plane, then `target.policy` (403 JSON, or 200
     `-32001` on `tools/call`).
 11. MCP Tool Gating, caller headers and the transit token.
