@@ -1,5 +1,6 @@
 # Recipe: rotate a secret with no downtime (skills/affinidi-agent-gateway/references/credentials.md).
-# setup() creates a secret with a description and an A2A surface whose target.auth uses it. The recipe
+# setup() creates a secret with a description and an A2A surface whose target.auth uses it, with a public
+# Access Point, since a new one is closed. The recipe
 # rotates the value with no surface write. verify() checks the description survived, updated_at moved,
 # and the next message/send carried the new value.
 
@@ -18,7 +19,7 @@ setup() {
         --description "e2e rotation" --value-stdin -o json > /dev/null
     jq -n --arg name "$name" --arg listen "$listen" --arg route "$prefix/$name" --arg endpoint "$A2A_URL" \
         --arg secret "$SECRET_ID" '{name: $name,
-        access_point: {listen_address: $listen, route: $route, protocol: "a2a"},
+        access_point: {listen_address: $listen, route: $route, protocol: "a2a", public: true},
         target: {endpoint: $endpoint, auth: {method: {static_secret: {secret_id: $secret,
             header_name: "Authorization", header_format: "Bearer {value}"}}, fallback: "reject"}}}' \
         > setup-surface-doc.json

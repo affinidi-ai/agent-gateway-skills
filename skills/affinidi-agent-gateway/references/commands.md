@@ -1,8 +1,8 @@
-<!-- Generated from the help of fabric 0.1.2 by make cli-reference. Do not edit by hand. -->
+<!-- Generated from the help of fabric 0.1.5 by make cli-reference. Do not edit by hand. -->
 
 # fabric command reference
 
-An index of every `fabric` command and its options, taken from the help of fabric 0.1.2. It is a snapshot of `fabric --help` at the reviewed version: where the installed fabric's `fabric agent-gateway <command> --help` says otherwise, the live help wins. `fabric agent-gateway <command> --help` is the authoritative detail: what each option means, its default and the values it accepts. This file only lists them.
+An index of every `fabric` command and its options, taken from the help of fabric 0.1.5. It is a snapshot of `fabric --help` at the reviewed version: where the installed fabric's `fabric agent-gateway <command> --help` says otherwise, the live help wins. `fabric agent-gateway <command> --help` is the authoritative detail: what each option means, its default and the values it accepts. This file only lists them.
 
 Every command is under an appliance group: `fabric agent-gateway`. Before the group, `fabric` takes only `-h, --help` and `-V, --version`.
 

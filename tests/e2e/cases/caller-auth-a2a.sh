@@ -1,8 +1,9 @@
 # Requires an API key on an A2A surface with the recipe in
 # skills/affinidi-agent-gateway/references/identity.md ("Require an API key on an A2A surface").
-# Proves that a missing and a wrong key both get the fixed 403 without the reason, that the right key
-# reaches the agent, that the agent card stays public, and that only the keyed message reaches the
-# upstream, without the X-API-Key header.
+# Blocks: 1 store the key and attach the method, 2 the calls.
+# Proves that on the closed surface a missing and a wrong key both get 401 problem+json without the reason,
+# that the right key reaches the agent, that the agent card stays public, and that only the keyed message
+# reaches the upstream, without the X-API-Key header.
 
 idc_listen_address() {
     "$PYTHON" -c 'import json, sys, urllib.parse as up
@@ -27,11 +28,12 @@ setup() {
     SURFACE_ID=$(jq -r '.surface_id // empty' setup-surface.json)
     [ -n "$SURFACE_ID" ] || fail "surfaces create returned no surface_id" setup-surface.json
     KEY_SECRET_ID=$(unique idauth-a2a-key)
-    POLICY_ID=$(unique require-api-key-a2a)
-    export SURFACE_ID KEY_SECRET_ID POLICY_ID
+    export SURFACE_ID KEY_SECRET_ID
 }
 
 verify() {
+    expect_json 1 'doc["public"] is False and doc["access_point_status"] == "ready"' \
+        "the new surface is closed, and ready once it has the method"
     local out="$E2E_CASE_DIR/block-2.out"
     "$PYTHON" - "$out" <<'PY' || fail "the A2A calls did not answer as the recipe says" "$out"
 import sys
@@ -40,12 +42,13 @@ def after(label):
     return lines[lines.index(label) + 1]
 for label in ("no key:", "wrong key:"):
     line = after(label)
-    assert "Agent trust policy denied the request" in line and line.endswith(" HTTP 403"), line
+    assert "Caller credential missing or invalid" in line and line.endswith(" HTTP 401"), line
+    assert "API key not found" not in line, "the reason reached the caller: " + line
 ok = after("right key:")
 assert "echo: hello" in ok and ok.endswith(" HTTP 200"), ok
 assert after("agent card without a key:") == "HTTP 200", after("agent card without a key:")
 PY
-    pass "no key and a wrong key get the fixed 403; the key gets the reply; the card stays public"
+    pass "no key and a wrong key get 401 without the reason; the key gets the reply; the card stays public"
     target_requests A2A_URL > requests.json
     "$PYTHON" - requests.json <<'PY' || fail "the upstream saw a refused message or a credential header" requests.json
 import json, sys
@@ -62,9 +65,6 @@ PY
 cleanup() {
     if [ -n "${SURFACE_ID:-}" ] && fab agent-gateway surfaces get "$SURFACE_ID" -o json > /dev/null 2>&1; then
         fab agent-gateway surfaces delete "$SURFACE_ID" > /dev/null
-    fi
-    if [ -n "${POLICY_ID:-}" ] && fab agent-gateway policies get "$POLICY_ID" -o json > /dev/null 2>&1; then
-        fab agent-gateway policies delete "$POLICY_ID" > /dev/null
     fi
     if [ -n "${KEY_SECRET_ID:-}" ] && fab agent-gateway secrets get "$KEY_SECRET_ID" -o json > /dev/null 2>&1; then
         fab agent-gateway secrets delete "$KEY_SECRET_ID" > /dev/null

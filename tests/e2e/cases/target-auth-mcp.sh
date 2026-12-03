@@ -1,6 +1,8 @@
 # Recipe: static target credential, MCP (skills/affinidi-agent-gateway/references/credentials.md).
-# The recipe stores a throwaway key and adds target.auth with the header X-Upstream-Key. verify() checks
-# that the upstream received exactly that value, then deletes the secret and expects the documented 502.
+# setup() creates the surface and opens its Access Point, which a new surface keeps closed. The recipe stores a
+# throwaway key and adds target.auth with the header X-Upstream-Key. verify() checks that the upstream received
+# exactly that value, that a plain delete of the secret is refused while the surface uses it, then deletes it
+# with force=true and expects the documented 500 target_auth_misconfigured.
 
 setup() {
     start_target mcp MCP_URL
@@ -13,6 +15,9 @@ setup() {
     fab agent-gateway surfaces create --name "$name" --protocol mcp --listen-address "$listen" --route "$prefix/$name" \
         --target-endpoint "$MCP_URL/mcp" -o json > setup-surface.json
     SURFACE_ID=$(jq -r .surface_id setup-surface.json)
+    fab agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json > setup-open.json
+    jq -e '.access_point_status == "ready"' setup-open.json > /dev/null \
+        || fail "the surface did not become ready once public" setup-open.json
     SECRET_ID=$(unique upstream-key)
     UPSTREAM_KEY_VALUE="e2e-$E2E_RUN_ID-upstream"
     HEADER_NAME=X-Upstream-Key
@@ -35,19 +40,27 @@ sys.exit(0 if any(r.get("headers", {}).get("x-upstream-key") == want for r in re
 PY
     pass "the upstream received x-upstream-key with the stored value"
 
-    fab agent-gateway secrets delete "$SECRET_ID" > /dev/null
+    if fab agent-gateway secrets delete "$SECRET_ID" > delete-in-use.out 2>&1; then
+        fail "a secret the surface uses was deleted without force" delete-in-use.out
+    fi
+    grep -q 'The secret is in use' delete-in-use.out || fail "the refused delete does not say the secret is in use" delete-in-use.out
+    pass "secrets delete refuses a secret that target.auth names"
+
+    fab agent-gateway api delete "/v1/secrets/$(fab agent-gateway secrets get "$SECRET_ID" -o json | jq -r .id)?force=true" \
+        > /dev/null
     local url code
     url=$(jq -r '.access_point.listen_address + .access_point.route' surface.json)
     code=$(curl -sS -o after-delete.json -w '%{http_code}' -X POST "$url" -H 'Content-Type: application/json' \
         -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
-    [ "$code" = 502 ] || fail "after the secret was deleted the call returned $code, not 502" after-delete.json
-    "$PYTHON" - after-delete.json <<'PY' || fail "the 502 body is not the documented problem+json" after-delete.json
-import json, os, sys
-doc = json.load(open(sys.argv[1]))
-want = "Target authentication failed: Secret with secret_id '%s' not found" % os.environ["SECRET_ID"]
-sys.exit(0 if doc.get("detail") == want and doc.get("status") == 502 else 1)
+    [ "$code" = 500 ] || fail "after the secret was deleted the call returned $code, not 500" after-delete.json
+    "$PYTHON" - after-delete.json <<'PY' || fail "the 500 body is not the documented JSON-RPC error" after-delete.json
+import json, sys
+err = json.load(open(sys.argv[1])).get("error") or {}
+ok = err.get("code") == -32603 and err.get("message") == "Target authentication failed" \
+    and (err.get("data") or {}).get("reason") == "target_auth_misconfigured"
+sys.exit(0 if ok else 1)
 PY
-    pass "a deleted target.auth secret gives 502 Target authentication failed"
+    pass "a deleted target.auth secret gives 500 Target authentication failed, reason target_auth_misconfigured"
 }
 
 cleanup() {

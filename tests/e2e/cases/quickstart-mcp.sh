@@ -1,6 +1,7 @@
 # The MCP quickstart in skills/affinidi-agent-gateway/SKILL.md: read the routing view, create an MCP
-# surface from flags with a listen address and a prefixed route copied from it, then initialize and
-# list tools through the data plane. The upstream is the e2e MCP target on loopback.
+# surface from flags with a listen address and a prefixed route copied from it, open its closed Access
+# Point, then initialize and list tools through the data plane. The upstream is the e2e MCP target on
+# loopback.
 
 setup() {
     start_target mcp MCP_URL
@@ -30,8 +31,10 @@ verify() {
         "the created surface is active and has a surface_id"
     expect_json 2 'doc.get("route", "").endswith("/" + env["SURFACE_NAME"])' \
         "the stored route is the prefixed route the recipe sent"
-    expect_block 3 '"protocolVersion": ?"2024-11-05"'
-    expect_block 3 '"name": ?"echo"'
+    expect_json 3 'doc.get("access_point_status") == "ready"' \
+        "the surface serves callers once access_point.public is true"
+    expect_block 4 '"protocolVersion": ?"2024-11-05"'
+    expect_block 4 '"name": ?"echo"'
     local seen
     seen=$(target_requests MCP_URL)
     printf '%s' "$seen" | grep -q '"initialize"' || fail "the upstream never received initialize"

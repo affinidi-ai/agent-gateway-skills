@@ -1,4 +1,4 @@
-# Narrows one A2A surface to A2A 1.0 and back, following "Recipe: accept only A2A v1.0 on a surface" in
+# Narrows one A2A surface, which setup creates and opens, to A2A 1.0 and back, following "Recipe: accept only A2A v1.0 on a surface" in
 # skills/affinidi-agent-gateway/references/protocols.md, in front of an agent that speaks both versions.
 # Blocks: 1 read the agent card's versions and the counter, 2 save the surface's settings, 3 accept 1.0 only,
 # 4 a request with no A2A-Version and one with A2A-Version 1.0, 5 restore the saved settings. The counter the
@@ -15,6 +15,11 @@ setup() {
     fab agent-gateway surfaces create --name "$name" --protocol a2a --listen-address "$listen" --route "$prefix/$name" \
         --target-endpoint "$A2A1_URL" -o json > "$E2E_CASE_DIR/setup-surface.json"
     SURFACE_ID=$(jq -r .surface_id "$E2E_CASE_DIR/setup-surface.json")
+    # A new surface is closed: open it, as the recipes do, so the blocks can call it without a credential.
+    fab agent-gateway surfaces update "$SURFACE_ID" --set access_point.public=true -o json \
+        > "$E2E_CASE_DIR/setup-open.json"
+    [ "$(jq -r .access_point_status "$E2E_CASE_DIR/setup-open.json")" = ready ] \
+        || fail "setup: the surface did not become ready" "$E2E_CASE_DIR/setup-open.json"
     SURFACE_URL="$listen$prefix/$name"
     SURFACE_NAME=$name
     export SURFACE_ID SURFACE_URL SURFACE_NAME

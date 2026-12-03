@@ -2,7 +2,8 @@
 # it, the audit log has a policy decision carrying it, and the log archive has lines carrying it.
 # The recipes are in skills/affinidi-agent-gateway/references/triage.md, "Follow one request".
 # setup selects policy_decision and turns audit on (appliance-wide, so the case is serial), and restores
-# both after.
+# both after. The surface is public, because a new Access Point refuses every caller until it has caller
+# authentication or is opened.
 
 E2E_SERIAL=1
 
@@ -42,6 +43,7 @@ PY
 import json, sys
 doc = json.load(open(sys.argv[1]))
 doc.setdefault("target", {})["policy"] = {"policy_definition_id": sys.argv[2]}
+doc.setdefault("access_point", {})["public"] = True
 json.dump(doc, open(sys.argv[1], "w"))
 PY
     fab agent-gateway surfaces update "$SURFACE_ID" --file surface.json -o json > /dev/null

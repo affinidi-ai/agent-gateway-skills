@@ -1,6 +1,7 @@
 # Runs "Scope a token and prove it" in skills/affinidi-agent-gateway/references/fabric.md: a
-# view-only personal access token reads but cannot write, a full-role token acts with its
-# owner's full role, and a revoked token stops authenticating. No targets; not serial.
+# view-only personal access token reads but cannot write, nor read a route none of its scopes
+# covers (GET /v1/settings, which needs settings.view), a full-role token acts with its owner's
+# full role, and a revoked token stops authenticating. No targets; not serial.
 # Both token secrets stay in mode-600 files in the case work directory; verify checks that no
 # secret reached any block output and that the last block deleted both files; cleanup revokes
 # whatever is still active and removes what is left.
@@ -9,9 +10,10 @@ verify() {
     expect_json 2 'doc.get("authenticated") is True and doc.get("scopes") == ["surfaces.view"]' \
         "the view-only token authenticates and reports only surfaces.view"
     expect_fail_block 3 "gateway returned 403 Forbidden: no additional detail from server"
-    expect_json 4 'doc.get("authenticated") is True and "scopes" not in doc and doc.get("role") == "administrator"' \
+    expect_fail_block 4 "gateway returned 403 Forbidden: no additional detail from server"
+    expect_json 5 'doc.get("authenticated") is True and "scopes" not in doc and doc.get("role") == "administrator"' \
         "the full-role token reports no scopes and its owner's administrator role"
-    expect_json 5 'doc.get("authenticated") is False' "the revoked token no longer authenticates"
+    expect_json 6 'doc.get("authenticated") is False' "the revoked token no longer authenticates"
     if grep -l 'agpat_' "$E2E_CASE_DIR"/block-*.out >/dev/null 2>&1; then
         fail "a token secret reached block output"
     fi

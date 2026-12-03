@@ -1,7 +1,8 @@
 # The A2A agent card and the JSON-RPC relay, from references/protocols.md "A2A on the wire".
-# Blocks: 1 create the surface, 2 fetch the card at agent-card.json and agent.json, 3 message/send,
-# 4 tasks/get for an unknown task, 5 a body without a method, 6 the card's media type, 7 an unsupported
-# A2A-Version, 8 turn on the request-shape check, 9 a malformed v1.0 message, 10 a well-formed v1.0 SendMessage.
+# Blocks: 1 create the surface, 2 open it (access_point.public), 3 fetch the card at agent-card.json and
+# agent.json, 4 message/send, 5 tasks/get for an unknown task, 6 a body without a method, 7 the card's media
+# type, 8 an unsupported A2A-Version, 9 turn on the request-shape check, 10 a malformed v1.0 message, 11 a
+# well-formed v1.0 SendMessage.
 
 setup() {
     start_target a2a
@@ -12,9 +13,10 @@ setup() {
 
 verify() {
     expect_json 1 'doc.get("status") == "active" and bool(doc.get("surface_id"))' "the surface is created active"
-    expect_block 2 '^agent-card.json HTTP 200$'
-    expect_block 2 '^agent.json HTTP 200$'
-    "$PYTHON" - "$E2E_CASE_DIR" <<'PY' || fail "the card URL was not rewritten to the surface" "$E2E_CASE_DIR/block-2.out"
+    expect_json 2 'doc.get("access_point_status") == "ready"' "the opened surface is ready for callers"
+    expect_block 3 '^agent-card.json HTTP 200$'
+    expect_block 3 '^agent.json HTTP 200$'
+    "$PYTHON" - "$E2E_CASE_DIR" <<'PY' || fail "the card URL was not rewritten to the surface" "$E2E_CASE_DIR/block-3.out"
 import json, os, sys
 d = sys.argv[1]
 surface = json.load(open(os.path.join(d, "surface.json")))
@@ -26,26 +28,26 @@ for name in ("card.json", "card-legacy.json"):
     assert not url.startswith(upstream), (name, url, upstream)
 PY
     pass "both card paths advertise the surface URL, not the agent's"
-    expect_json 2 'doc == {"leaked": []}' "no string in the served card names the agent's own URL"
-    expect_block 3 '^HTTP 200$'
-    expect_block 3 'echo: hello'
+    expect_json 3 'doc == {"leaked": []}' "no string in the served card names the agent's own URL"
     expect_block 4 '^HTTP 200$'
-    expect_json 4 'doc["error"]["code"] == -32001 and doc["error"]["message"] == "Task not found" and doc["id"] == "req-2"' \
+    expect_block 4 'echo: hello'
+    expect_block 5 '^HTTP 200$'
+    expect_json 5 'doc["error"]["code"] == -32001 and doc["error"]["message"] == "Task not found" and doc["id"] == "req-2"' \
         "tasks/get returns the agent's own JSON-RPC error"
-    expect_block 5 '^HTTP 400$'
-    expect_json 5 'doc["error"]["code"] == -32600 and doc["id"] is None' "a body without a method gets -32600 with id null"
-    expect_block 6 '^no header: application/json'
-    expect_block 6 '^A2A-Version 1.0: application/a2a\+json'
-    expect_block 7 '^HTTP 400$'
-    expect_json 7 'doc["error"]["code"] == -32009 and doc["id"] is None and doc["error"]["data"]["requested"] == "9.9" and doc["error"]["data"]["supported"] == ["0.3", "1.0"]' \
+    expect_block 6 '^HTTP 400$'
+    expect_json 6 'doc["error"]["code"] == -32600 and doc["id"] is None' "a body without a method gets -32600 with id null"
+    expect_block 7 '^no header: application/json'
+    expect_block 7 '^A2A-Version 1.0: application/a2a\+json'
+    expect_block 8 '^HTTP 400$'
+    expect_json 8 'doc["error"]["code"] == -32009 and doc["id"] is None and doc["error"]["data"]["requested"] == "9.9" and doc["error"]["data"]["supported"] == ["0.3", "1.0"]' \
         "an unsupported A2A-Version gets -32009 naming the requested version and the surface's accepted versions"
-    expect_json 8 'doc == {"accepted_versions": ["0.3", "1.0"], "validation": "full"}' \
+    expect_json 9 'doc == {"accepted_versions": ["0.3", "1.0"], "validation": "full"}' \
         "the surface checks the request shape and still accepts both versions"
-    expect_block 9 '^HTTP 400$'
-    expect_json 9 'doc["error"]["code"] == -32602 and doc["id"] is None and {e["field"] for e in doc["error"]["data"]["errors"]} == {"params.message.messageId", "params.message.role"} and any("in A2A 1.0 (SendMessage)" in e["message"] for e in doc["error"]["data"]["errors"])' \
+    expect_block 10 '^HTTP 400$'
+    expect_json 10 'doc["error"]["code"] == -32602 and doc["id"] is None and {e["field"] for e in doc["error"]["data"]["errors"]} == {"params.message.messageId", "params.message.role"} and any("in A2A 1.0 (SendMessage)" in e["message"] for e in doc["error"]["data"]["errors"])' \
         "a malformed v1.0 message gets -32602 with one entry per bad field, judged by the A2A 1.0 rules"
-    expect_block 10 '^HTTP 200$'
-    expect_json 10 'doc["error"]["code"] == -32601 and doc["id"] == "req-6"' \
+    expect_block 11 '^HTTP 200$'
+    expect_json 11 'doc["error"]["code"] == -32601 and doc["id"] == "req-6"' \
         "a well-formed v1.0 SendMessage passes the shape check and reaches the v0.3-only agent, which answers with its own error"
 
     target_requests A2A_URL > "$E2E_CASE_DIR/requests.json"

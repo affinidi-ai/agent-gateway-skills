@@ -39,8 +39,9 @@ parameter is left out of the tool.
 
 ## Recipe: MCP proxy from OpenAPI
 
-**Confirm with the user:** which API the gateway will call, and who may call the surface. Until it has caller
-auth ([identity.md](identity.md)), anyone who reaches the listener can call every tool.
+**Confirm with the user:** which API the gateway will call, and who may call the surface. A new surface is closed
+and refuses every caller until it has caller auth ([identity.md](identity.md)); this recipe opens it instead, and
+then anyone who reaches the listener can call every tool.
 
 **Before.** `REST_API_URL` is the API's base URL as the gateway reaches it. The save refuses loopback,
 `localhost` and metadata hosts and resolves the name by DNS at that moment; private (RFC 1918) addresses are
@@ -131,6 +132,18 @@ fabric agent-gateway surfaces create --name "$SURFACE_NAME" --protocol mcp --lis
 jq '{surface_id, status, endpoint: .target.endpoint}' surface.json
 ```
 
+Open it: the new Access Point is closed, and until then every call gets 503 `This Access Point is not available.`
+([surfaces.md](surfaces.md#the-model)). **Confirm with the user:** anyone who can reach the listener can call this
+surface. A `proxy://` surface cannot take an inbound From API Key identity: the save refuses it with 400.
+
+<!-- e2e: mcp-proxy-rest -->
+```bash
+fabric agent-gateway surfaces update "$(jq -r .surface_id surface.json)" --set access_point.public=true -o json \
+  | jq '{surface_id, access_point_status}'
+```
+
+Expect `access_point_status` `ready`.
+
 **Step 5: per-tool policies, in the surface's `target.mcp_tool_policies`.** Once the list has an entry, a tool
 with no entry of its own and no `"*"` entry is **denied**. The Per-tool policy bindings reference page says such a tool is allowed; the per-tool
 policies how-to and the gateway agree that it is denied.
@@ -218,16 +231,32 @@ nothing. Surface calls use the new spec on their next request.
   served under those prefixes with no surface or gateway policy, and with no caller auth
   ([identity.md](identity.md)) unless the proxy's `mcp_http.authorization` demands a resource token. A
   `2024-11-05` request on that route forwards the caller's headers to the REST API, `Authorization` included
-  when no token is demanded. Create a proxy with `"direct_access": false` unless a caller needs that route: the
+  when no token is demanded, but never its `Cookie`; a REST API that needs a cookie gets it from a tool argument
+  its spec declares. A prefix that would hide a dashboard page, such as `/settings` or `/api-keys`, is not served,
+  and the gateway logs it. Create a proxy with `"direct_access": false` unless a caller needs that route: the
   route then answers as if no proxy had that path.
 - **Backend credentials come from the surface:** `target.auth` with a stored secret's `secret_id`
-  ([credentials.md](credentials.md)). A secret that does not resolve gives HTTP 502
-  `Target authentication configuration error` under the default `fallback: reject`, or
-  `Target authentication failed: <detail>` for a `2026-07-28` request.
+  ([credentials.md](credentials.md)). A secret that does not resolve gives HTTP 500
+  `Target authentication failed` with `reason` `target_auth_misconfigured` under the default `fallback: reject`,
+  as on a direct target, and a secret store that cannot be read gives 503 `target_auth_unavailable`; an MCP
+  caller gets JSON-RPC `-32603` with the reason in `error.data.reason` (`TargetAuthFailure` in
+  `src/proxy/handler.rs`).
 - **Tools only.** For a `2024-11-05` request the built-in server answers `initialize`, `tools/list` and
   `tools/call`, and tool-layer failures come back as HTTP 200, code -32603, `MCP proxy error: <detail>`. A
   `2026-07-28` request gets its JSON-RPC error with an HTTP error status, and a REST call that cannot be sent, or
-  whose reply cannot be read, gives a result with `"isError": true`. The tools come from the rmcp-openapi crate.
+  whose reply cannot be read, gives a result with `"isError": true`. A `2024-11-05` call without a target
+  credential goes through the rmcp-openapi crate; a `2026-07-28` call, a call carrying the target credential and
+  a Transit Point call go through the gateway's own REST client, which follows no redirect.
+- **Files.** On the gateway's own REST client, a REST answer that is neither an image nor UTF-8 text, such as a
+  PDF, comes back as an embedded resource whose `blob` holds the bytes in base64 and whose `mimeType` is the
+  answer's `Content-Type`. A REST API that answers a file inside JSON, as a base64 string, can say so in the spec
+  with `x-gateway-file` on the JSON media type of a success answer, such as
+  `x-gateway-file: {pointer: /data, encoding: base64url}`: that answer then becomes the decoded file as an
+  embedded resource. An answer without a string at the pointer, or not in that encoding, is the tool error
+  `REST response does not carry the file its tool declares`, and a malformed declaration leaves the tool out of
+  `tools/list` (`src/mcp_proxies/modern_rest.rs`).
+- **From a Transit Point.** A Transit Point whose `target_endpoint` is `proxy://<proxy-id>` is answered by that
+  proxy, over MCP and HTTPS only, with no `target_auth` ([surfaces.md](surfaces.md#transit-points)).
 
 ## Recipe: A2A proxy for Copilot Studio Direct Line
 
@@ -249,6 +278,9 @@ In front of an A2A proxy the gateway always checks only the envelope, so `valida
 that points the target at something other than an A2A proxy. Without such a variant, a save that sets a level
 other than `envelope` and other than the stored one is refused, and an edit that removes the last such variant
 resets the stored level to `envelope`.
+
+The surface's response policy runs on each successful proxy answer, directly and over Fabric, and a deny is 403
+`response_policy_denied`; the proxy's own JSON-RPC errors pass unchecked (`src/proxy/handler/response_policy.rs`).
 
 **Confirm with the user:** the agent is published, and its Direct Line secret may be stored on the gateway.
 **Before.** `fabric agent-gateway a2a-proxies list -o json`, and `fabric agent-gateway secrets list -o json` for the secret's `secret_id`.
@@ -280,6 +312,10 @@ jq -n '{name: "copilot-hr", backend: {kind: "copilot_direct_line", secret_id: "c
 fabric agent-gateway surfaces create --name copilot-hr --protocol a2a --listen-address "<listen-address>" \
   --route "<channel-prefix>/copilot-hr" --target-endpoint "a2a-proxy://$(jq -r .id a2a-created.json)" -o json
 ```
+
+The new surface is closed: give it caller auth ([identity.md](identity.md)) or, once the user agrees that anyone
+who reaches the listener may call it, open it with
+`fabric agent-gateway surfaces update <surface-id> --set access_point.public=true`.
 
 Optional `backend` fields: `credential_mode`, `base_url` (private, loopback and link-local
 IP literals and `localhost` are refused at save; another hostname that resolves into those ranges saves and then
@@ -326,7 +362,7 @@ fabric agent-gateway surfaces list -o json | jq --arg id "<proxy-id>" \
 | `URL host '<h>' is blocked: cloud-provider metadata services and loopback addresses`, `URL host '<h>' resolves to blocked address`, `DNS resolution failed for '<host>'` | MCP `base_url` is loopback or metadata, resolves to one, or does not resolve on the gateway | A host the gateway resolves to a non-loopback address |
 | `Endpoint path must start with '/'`, `Failed to create MCP Server:` (such as `Failed to create MCP Server: Failed to load modern tool routing:`), `Failed to reload MCP Server:` | No leading slash, or the spec does not load; a failed update changes nothing | Fix the path; run `validate`, fix the spec, send it again |
 | `MCP proxy reference is not accessible` | Surface save: the `proxy://` ID is unknown or in another tenant | An ID from `fabric agent-gateway mcp-proxies list` |
-| HTTP 404 `MCP proxy '<id>' not found` (`MCP proxy was not found` for `2026-07-28`); -32603 `MCP proxy is disabled` (HTTP 503 `MCP proxy is unavailable` for `2026-07-28`) | Proxy deleted, a path after the ID, or `status` `disabled` | Re-point the surface, or update the proxy with `{"status":"active"}` |
+| HTTP 404 problem+json `"code": "no_route"`, `No MCP Proxy is served at this entry point. …`; -32603 `MCP proxy is disabled` (HTTP 503 `MCP proxy is unavailable` for `2026-07-28`) | Proxy deleted, a path after the ID, or `status` `disabled` (`no_mcp_proxy_response` in `src/protocols/mod.rs`) | Re-point the surface, or update the proxy with `{"status":"active"}` |
 | -32603 `MCP proxy error: Unknown MCP method: <m>`; on the proxy's own route, 400 `Unknown MCP method: <m>`; for `2026-07-28`, 404 `-32601` `MCP method is not implemented by this proxy` | A method the proxy does not serve, notifications included (the proxy's own route answers `notifications/initialized` with 204) | Expected for notifications; otherwise call a tool |
 | -32603 `MCP proxy error: Tool execution timed out after <d>`; for `2026-07-28`, 504 `MCP proxy execution timed out` or `MCP tool execution timed out` | The REST API did not answer in time: within `timeout.request_secs`, or 30 s for `2026-07-28` when that is unset | Check the API from the gateway host |
 | 404 `SSE session not found or expired` on a surface; `SSE session '<id>' not found or expired`, 410 `SSE session disconnected`, 400 `Missing session_id query parameter` on the proxy's own route | An HTTP+SSE `POST .../mcp/messages` whose `GET .../sse` stream closed, never opened, or is not named | Open the stream again and POST to the `endpoint` it names |
@@ -335,8 +371,11 @@ fabric agent-gateway surfaces list -o json | jq --arg id "<proxy-id>" \
 | -32000 `Access denied: insufficient permissions for this tool` | Tool policy denied, or no entry and no `"*"` | Add an entry or a `"*"` default |
 | -32001 `Tool '<name>' is not allowed by policy: Tool is not available` | MCP Tool Gating hides the tool | Check `target.mcp_tool_gating` ([policies.md](policies.md#check-mcp-tool-gating-before-you-save-it)) |
 | -32000 with a policy reason, or `Response blocked by policy` | The response policy denied or errored after the API answered | Fix the response policy |
-| HTTP 502 `Target authentication configuration error` (`Target authentication failed: <detail>` for `2026-07-28`) | `target.auth` names a secret that does not resolve | Create the secret or fix `secret_id` |
-| `A2A proxy secret is not accessible` | `backend.secret_id` is a UUID, a name, blank, or another tenant's | The `secret_id` from `fabric agent-gateway secrets list` |
+| HTTP 500 `Target authentication failed`, `reason` `target_auth_misconfigured` (MCP: JSON-RPC `-32603`, the reason in `error.data.reason`); 503 `target_auth_unavailable` when the secret store cannot be read | `target.auth` names a secret that does not resolve | Create the secret or fix `secret_id` |
+| `A2A proxy secret is not accessible` | `backend.secret_id` is a UUID, a name, blank, or another tenant's; for a tenant's proxy, also an appliance-wide secret | The `secret_id` from `fabric agent-gateway secrets list` |
+| 503 `This Access Point is not available.` | The surface in front of the proxy is closed and has no caller auth | Add caller auth, or open it as in Step 4 |
+| A tool error `REST response does not carry the file its tool declares` | The REST answer lacks a string at the `x-gateway-file` pointer, or it is not in the declared encoding | Fix the declaration, or the API |
+| A credentialed tool call fails on a redirect | The gateway's REST client follows no redirect with the target credential | Point `base_url` at the final host |
 | `backend.base_url is not a permitted egress target` | Private, loopback or metadata IP literal, or `localhost`, as the Direct Line URL | The public endpoint |
 | -32020 `A2A proxy target blocked by egress policy:` | The Direct Line hostname resolves to a private, loopback or metadata address | The public endpoint |
 | `target A2A Proxy configuration is invalid` | `a2a-proxy://` on an MCP surface | Protocol `a2a` or `ap2` |
@@ -358,4 +397,4 @@ fabric agent-gateway surfaces list -o json | jq --arg id "<proxy-id>" \
 - [KI-28](known-issues.md): the A2A proxy speaks only Copilot Direct Line.
 - [KI-34](known-issues.md): deletes have no prompt, and a proxy delete does not check references.
 
-Sources: [Enable A2A communication with a Copilot Studio agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/enable-a2a-communication-with-a-copilot-studio-agent/), [Expose a REST API as MCP tools](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/expose-a-rest-api-as-mcp-tools/), [A2A Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/a2a-proxy/), [MCP Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/mcp-proxy/), [Per-tool policy bindings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/mcp-proxy-tool-policies/); gateway source: `src/mcp_proxies/handlers.rs`, `src/mcp_proxies/types.rs`, `src/proxy/handler.rs`, `src/identity/handlers/surfaces.rs`, `src/mcp/request_validation.rs`, `src/a2a_proxies/runtime.rs`, `src/a2a_proxies/agent_card.rs`, `src/url_validation.rs`; fabric's `src/commands.rs`.
+Sources: [Enable A2A communication with a Copilot Studio agent](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/enable-a2a-communication-with-a-copilot-studio-agent/), [Expose a REST API as MCP tools](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/setup/expose-a-rest-api-as-mcp-tools/), [A2A Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/a2a-proxy/), [MCP Proxy](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/proxies/mcp-proxy/), [Per-tool policy bindings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/mcp-proxy-tool-policies/); gateway source: `src/mcp_proxies/handlers.rs`, `src/mcp_proxies/types.rs`, `src/mcp_proxies/modern_rest.rs`, `src/protocols/mod.rs`, `src/proxy/handler.rs`, `src/proxy/handler/response_policy.rs`, `src/identity/handlers/surfaces.rs`, `src/mcp/request_validation.rs`, `src/a2a_proxies/runtime.rs`, `src/a2a_proxies/agent_card.rs`, `src/url_validation.rs`; fabric's `src/commands.rs`.

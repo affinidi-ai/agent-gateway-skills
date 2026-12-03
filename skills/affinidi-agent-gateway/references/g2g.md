@@ -3,7 +3,8 @@
 Load this file when a surface must call a surface on another organisation's gateway, when a
 `fabric://` target fails, or to connect a trust registry, register an issuer in one or add a Trust Check.
 Everything here is read from the gateway source at the reviewed version and from the docs. No recipe here has
-been run against that version, and no end-to-end case covers them.
+been run against that version; only the mediator-pause recipe has an end-to-end case, which needs a mediator and
+is not run by default.
 
 ## Contents
 
@@ -51,13 +52,17 @@ ping, discovery and publishing go through `fabric agent-gateway api` ([fabric.md
 
 ## What the mediator needs
 
-The gateway checks no mediator version; the docs ask for 0.17.x or later. A link lives on one mediator, the
+The gateway checks no mediator version. Use 0.33.2 or later: the gateway's deployment requirements name it as the
+version the gateway is built and tested against (`docs/DEPLOYMENT_REQUIREMENTS.md`), and the docs' mediator
+reference says an older mediator cannot complete the handshake between gateways. A link lives on one mediator, the
 inviter's: GW-A's connection points for it use the mediator the invitation was created on, and GW-B's use the
 mediator its `oob_url` names. Each gateway sends its messages straight to that mediator, which delivers them
-to the other side's account there. With the experimental `mediator_federation` feature flag on (off by
-default), `connect-via-oob` also takes `acceptor_mediator_id`, an active mediator GW-B has registered, for
-GW-B's own side of the link; each gateway then sends to the other through its own mediator, which forwards the
-message (`docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`). Without the flag that field is refused with 400.
+to the other side's account there. `connect-via-oob` also takes `acceptor_mediator_id`, an active mediator
+GW-B has registered, for GW-B's own side of the link; each gateway then sends to the other through its own
+mediator, which forwards the message (`docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`). Requests between gateways on
+different mediators arrive only when both mediators relay, from mediator v0.33.2, and Fabric stream frames
+always go straight to the sender's mediator, so they do not reach a gateway homed on another one
+(`DidCommFrameSink::send` in `src/proxy/fabric_stream/transport.rs`).
 
 - Both gateways must reach the URLs in the mediator's DID document. The accepting gateway also fetches the
   invitation's `oob_url` under its strictest egress rule, which refuses loopback, private (RFC 1918),
@@ -93,7 +98,8 @@ fabric agent-gateway mediators list -o json | jq '[.[] | {id, name, did, status}
 ```
 
 - A remote gateway's `status` is derived from live listeners on every read, so poll it rather than
-  trusting a write.
+  trusting a write. `awaiting-mediator-access` marks a pairing paused for its mediator
+  ([Pair through a mediator that admits only listed DIDs](#pair-through-a-mediator-that-admits-only-listed-dids)).
 - `issuer_did`, `issuer_did_source` (`handshake` or `exchange`) and `trusted_issuer_dids` are left out of a
   record when unset, so they print as `null`. An active remote record with no `issuer_did` and no trusted issuers, whose peer cannot prove its issuer
   DID, has its incoming `fabric://` requests refused.
@@ -181,10 +187,10 @@ fabric agent-gateway api post /v1/gateways/connect-via-oob --file accept.json -o
 rm -f accept.json
 ```
 
-Back on **GW-A**, approve the new `awaiting-approval` record within GW-B's pending window,
-`[oob_connection] pending_expiry_hours` in GW-B's `config.toml`, one hour by default. Once the window has
-passed, GW-B deletes its listener for the approval the next time its listeners start, such as on a restart,
-and the approval then cannot reach it. An `oob_connection` block in `gateway.json` is ignored.
+Back on **GW-A**, approve the new `awaiting-approval` record before the invitation expires: GW-B waits for the
+approval until the invitation's expiry, at most seven days, and its pending record survives a restart until
+then. Once it has passed, GW-B removes the pending record the next time it starts, and the approval then cannot
+reach it (`invitation_expiry` in `src/gateways/mediator_access.rs`).
 
 ```bash
 fabric agent-gateway connections list -o json | jq '[.[] | select(.status == "awaiting-approval") | {id, name, did}]'
@@ -203,16 +209,104 @@ record's system-created connection points. Run
 `fabric agent-gateway connections delete <peer-id>` on each side, then `fabric agent-gateway connection-points delete <cp-id>` on
 GW-A.
 
-**If it fails.** GW-B `pending` with no request on GW-A means GW-A refused the handshake. GW-B records no
-reason: its record stays `pending` with an empty `description` ([KI-56](known-issues.md)). When the secrets
-differ or GW-B's attestation did not verify, GW-A's log shows
-`Failed to process connection-setup as inviter: <reason>`, such as `Invalid connection secret`, and GW-B's log
-shows `Connection rejected by inviter: <reason>`. When GW-A cannot use the invitation, it answers nothing and
+**If it fails.** No request on GW-A means GW-A refused the handshake. When the secrets differ or GW-B's
+attestation did not verify, GW-A's log shows `Failed to process connection-setup as inviter: <reason>`, such as
+`Invalid connection secret`, and GW-A tells GW-B: GW-B's record goes `failed` with the `description`
+`Connection rejected: <reason>`, ahead of any description you gave (`fail_rejected_pairing` in
+`src/gateways/connection_points/ws_listener.rs`), and its log shows `Connection rejected by inviter: <reason>`. When GW-A cannot use the invitation, it answers nothing and
 logs `connection-setup on connection point <cp-id> refused: <reason>`, such as `invitation has expired`,
 `connection point is disabled` or `invitation has already been used` (create a new invitation); when GW-A
 cannot confirm that GW-B controls its connection point DID, it logs
 `connection-setup from <did> refused: control of channel_did <did> not proven: <reason>`.
 Other errors: [When it fails](#when-it-fails).
+
+### Pair through a mediator that admits only listed DIDs
+
+A mediator in `explicit_allow` mode refuses every DID its administrator has not added, and no record tells the
+gateway which mode a mediator runs. Pairing through one stops after each side mints its DIDs and waits until
+the mediator's administrator admits them (`src/gateways/mediator_access.rs`, gateway `docs/FABRIC.md`). Use
+this instead of [Connect two gateways](#connect-two-gateways) when that recipe's `connection-points create`
+or `connect-via-oob` fails because the mediator refuses a DID; on a mediator that admits every DID, the pause
+ends at the first continue. GW-A's half of this recipe has run on a live gateway; GW-B's half is read from the source, so check each of
+its answers against the expected one before the next step.
+
+**Confirm with the user:** as for [Connect two gateways](#connect-two-gateways), the peer gets a secret that
+lets its gateway connect.
+
+**Before (GW-A).** Find the self gateway ID and the mediator ID as in [Connect two gateways](#connect-two-gateways),
+with `SECRET` exported the same way.
+
+<!-- e2e: g2g-mediator-pause -->
+```bash
+SELF_ID="${SELF_ID:?set SELF_ID to the id of this gateway self record}"
+MEDIATOR_ID="${MEDIATOR_ID:?set MEDIATOR_ID to the mediator that carries the link}"
+umask 077
+jq -n --arg g "$SELF_ID" --arg m "$MEDIATOR_ID" \
+  '{gateway_id: $g, mediator_id: $m, name: "Link to partner", description: "", secret: env.SECRET, await_mediator_access: true}' > cp.json
+fabric agent-gateway connection-points create --file cp.json -o json \
+  | jq '{id: .connection_point.id, mediator_access}' > cp-pause.json
+rm -f cp.json
+jq '{id, dids: [.mediator_access.dids[] | {role, did}], expires_at: .mediator_access.expires_at}' cp-pause.json
+```
+
+**Change (GW-A).** Give the mediator's administrator both DIDs, the `connection_point` one and the `permanent`
+one the pairing will use, and ask them to add both to the mediator's allow list. Then continue: the gateway
+checks each DID on the mediator, opens the invitation and starts the listener.
+
+<!-- e2e: g2g-mediator-pause -->
+```bash
+CP_ID="$(jq -r .id cp-pause.json)"
+fabric agent-gateway api post "/v1/connection-points/$CP_ID/continue" -o json \
+  | jq '.connection_point | {id, oob_url, expires_at}' > cp-out.json
+cat cp-out.json
+```
+
+Pass `oob_url` and the secret to GW-B's operator. On **GW-B**, accept with the pause as well, with `SECRET`
+exported as on GW-A:
+
+```bash
+OOB_URL="${OOB_URL:?set OOB_URL to the oob_url that GW-A gave}"
+umask 077
+jq -n --arg u "$OOB_URL" '{oob_url: $u, secret: env.SECRET, name: "Partner gateway", description: "", await_mediator_access: true}' > accept.json
+fabric agent-gateway api post /v1/gateways/connect-via-oob --file accept.json -o json > accept-out.json
+rm -f accept.json
+jq '{id: .gateway.id, status: .gateway.status, dids: [.mediator_access.dids[] | {role, did}]}' accept-out.json
+```
+
+Give the mediator's administrator the `temporary` and `permanent` DIDs the answer lists (with
+`acceptor_mediator_id`, each names its own mediator). Once they are admitted, continue on GW-B:
+
+```bash
+PEER_ID="$(jq -r .gateway.id accept-out.json)"
+fabric agent-gateway api post "/v1/gateways/$PEER_ID/continue" -o json | jq '.gateway | {id, status}'
+```
+
+**Verify.** On GW-A, `connection-points get "$CP_ID"` shows the invitation, and on GW-B the record reads
+`pending` after its continue. Approve on GW-A and check both sides as in
+[Connect two gateways](#connect-two-gateways). `fabric agent-gateway api get
+/v1/connection-points/<cp-id>/mediator-access -o json` on GW-A, and `api get
+/v1/gateways/<gateway-id>/mediator-access` on GW-B, list a pause's DIDs again while it waits.
+
+**Undo.** **Confirm with the user:** it cancels the pairing. On GW-A, `fabric agent-gateway connection-points
+delete <cp-id>`; on GW-B, `fabric agent-gateway connections delete <gateway-id>` and `rm -f accept-out.json`.
+Ask the mediator's administrator to remove the DIDs they added.
+
+<!-- e2e: g2g-mediator-pause -->
+```bash
+fabric agent-gateway connection-points delete "$(jq -r .id cp-pause.json)"
+rm -f cp-pause.json cp-out.json
+```
+
+**If it fails.** A continue answers 409 with `code` `mediator_access_refused` and the refused DID's `role`
+and `did` while the mediator still refuses it: the pause stays, so have that DID added and continue again.
+410 means the pause outlived its invitation (on GW-A, `The invitation has expired; create a new connection
+point`): delete it and start again. 502 `Could not check whether the mediator admits <did>: ...`, a timeout
+included, means the gateway could not ask the mediator and says nothing about the DIDs; continue again later. Other statuses carry their own text, such as
+404 `Mediator not found` or 500 `Failed to create OOB invitation` on GW-A, and a plain 409 `The paused
+handshake of this gateway was not found`, with no `code`, on GW-B (`continue_connection_point` in
+`src/gateways/connection_points/handlers.rs`, `continue_gateway` in `src/gateways/handlers.rs`). The pause, its keys and its DIDs survive a restart until the invitation expires, and a
+gateway edit that sets or clears `awaiting-mediator-access` gets 400. The by-ID connection point routes answer
+404 for GW-B's temporary connection point, which lists leave out.
 
 ### Route a surface to a remote surface
 
@@ -254,7 +348,8 @@ this gateway refuses the rest: 403 `Channel is not exposed to sender`, or, on a 
 refused stream that the peer's caller sees as 502 `Modern Fabric transport is unavailable`. Narrowing a peer's
 access also ends its running streams that the new setting does not allow (`Revocation` in
 `src/proxy/fabric_stream/mod.rs`). The request is refused with 400 `Exposure applies only to remote gateways` for
-any record that is not a remote gateway.
+any record that is not a remote gateway. A payment gateway, a record with `role: "payment"`
+([protocols.md](protocols.md#paywalled-surfaces)), always exposes `none`, and this route does not act on it.
 
 **Before.** Save what the record holds.
 
@@ -396,7 +491,9 @@ authorised and recognised by its authority); start from one of those rather than
 An element names the registry by its record ID and asks it one TRQP question. `query_type` is `recognition` or
 `authorization`. The query fields may hold `{{path}}` placeholders resolved from the request, such as
 `{{ input.agent.did }}` in the predefined queries; with literal values, as below, every caller gets the same
-answer. `resource` must match what the registering gateway wrote. Save the element as `tc.json`:
+answer. `resource` must match what the registering gateway wrote. To accept a caller that any of several
+organisations recognises, list their DIDs in `query.authority_ids` instead of `authority_id`
+([Several authorities in one query](#several-authorities-in-one-query)). Save the element as `tc.json`:
 
 ```json
 {
@@ -414,11 +511,20 @@ fabric agent-gateway surfaces add-feature "$SURFACE_ID" trust-check --file tc.js
   | jq '[.access_point.trust_check_list[].id]'
 ```
 
-Elements on `access_point.trust_check_list` land in `input.trust_check_results.caller`, and those on
-`target.trust_check_list`, which `add-feature trust-check --edge ma-tp` appends to, in
-`input.trust_check_results.target`. Each entry carries
-`id`, `name`, `ok`, `query_resolved`, the resolved query fields and `error`, which is `null` or
-`{code, message}`. Then attach a surface policy that refuses the request unless every check passed
+Elements on `access_point.trust_check_list` land in `input.trust_check_results.caller`. The target leg runs per
+Transit Point: each Transit Point's own `transit.points[].trust_check_list` runs only for requests through
+it, and `target.trust_check_list` only for a surface whose target is `a2a-proxy://` or `fabric://`; both
+land in `input.trust_check_results.target`. A Transit Point element with `"subject": "managed_agent"` asks
+instead whether the registry still recognises the surface's own managed agent, by the DID it calls out under,
+and lands in `input.trust_check_results.managed_agent`. Each entry carries `id`, `name`, `ok`,
+`query_resolved`, the resolved query fields, `authority_id` among them, and `error`, which is `null` or
+`{code, message}` (`TrustCheckResult` in `src/trust_registry_verification/trust_check_element.rs`).
+A write that changes a target or Transit Point list must send `trust_check_split: true`; on a surface whose
+Transit Points hold lists, a write without it that touches them gets 400 `this surface uses the
+per-Transit-Point Trust Check shape; ...`. `add-feature trust-check --edge ma-tp` writes `target.trust_check_list`,
+which the gateway refuses on any `http://` or `https://` target with or without Transit Point lists, and it sends
+no such marker ([KI-60](known-issues.md)). For such a target write the element into
+`transit.points[].trust_check_list` with `surfaces update --file`, adding `"trust_check_split": true` to the file. Then attach a surface policy that refuses the request unless every check passed
 ([policies.md](policies.md)):
 
 ```rego
@@ -441,6 +547,45 @@ deny_reason := sprintf("trust check failed: %v", [concat(", ", sort(failed))]) i
 
 Requiring at least one result makes the policy refuse, rather than allow, when no check ran.
 
+#### Several authorities in one query
+
+`query.authority_ids` lists several authority DIDs; the gateway asks the registry once per DID, all at once,
+and gives policy one result per authority, each under the element's `id` with its own `authority_id`
+(`per_authority` in `src/trust_registry_verification/trust_check_element.rs`). Each waits a fixed 5 s, so
+`timeout_secs` is refused on such a query, as are `authority_id` beside the list, an empty list and a DID
+listed twice. Every DID adds a DIDComm message to the registry on every request. The policy above refuses a
+caller unless every authority recognises it; to accept one that any of them recognises, count an `id` as
+passed when any of its results is `ok`:
+
+```rego
+package surface.policy
+
+default allow := false
+
+ids contains r.id if {
+	some r in input.trust_check_results.caller
+}
+
+passed contains r.id if {
+	some r in input.trust_check_results.caller
+	r.ok
+}
+
+failed := ids - passed
+
+allow if {
+	count(ids) > 0
+	count(failed) == 0
+}
+
+deny_reason := sprintf("trust check failed: %v", [concat(", ", sort(failed))]) if not allow
+```
+
+An element's authority picked from the authorities register keeps a link to it (`authority_source`, or
+`authority_sources` per listed DID); a check whose linked authority was deleted fails with
+`AUTHORITY_NOT_FOUND` without asking the registry, and deleting an authority a check uses is refused
+([fabric.md](fabric.md#other-resource-groups)).
+
 **Verify.** With an `entity_id` the registry recognises, calls go through; with one it does not know, they are
 refused: an MCP `tools/call` with JSON-RPC `-32001` `Tool '<t>' is not allowed by policy: trust check failed: <id>`,
 any other request with 403 `Agent trust policy denied the request`, which leaves the reason out; with audit
@@ -456,15 +601,17 @@ With a placeholder, the answer follows the caller.
 | --- | --- |
 | `NOT_RECOGNIZED` | The registry has no matching record (`Registry returned empty response body — no matching trust record`) |
 | `NOT_AUTHORIZED` | An `authorization` query was answered no |
-| `QUERY_FAILED` | No answer: without `timeout_secs` the request waits 10 s, then `No response within 10s for thread <id>` |
+| `QUERY_FAILED` | No answer: without `timeout_secs` the request waits 10 s, then `No response within <n>ms for thread <id>` |
 | `QUERY_TIMEOUT` | No answer within the element's `timeout_secs` (`exceeded <n>s budget`) |
-| `TRUST_REGISTRY_PROBLEM_REPORT` | The registry answered with a problem report, such as `e.p.msg.unauthorized` from a missing grant (inference) |
+| `TRUST_REGISTRY_PROBLEM_REPORT` | The registry or its mediator refused the query, with a problem report or a trust-task error, such as `e.p.msg.unauthorized` from a missing grant (inference) |
+| `AUTHORITY_NOT_FOUND` | The authority the element is linked to was deleted; nothing was sent |
+| `MANAGED_AGENT_IDENTITY_UNAVAILABLE` | Managed-agent element only: the request carries no managed agent DID; nothing was sent |
 | `TEMPLATE_RESOLUTION_FAILED` | A `{{path}}` did not resolve against the request; nothing was sent |
 | `TRUST_REGISTRY_UNREACHABLE` | No usable link to the registry: unknown record, no connection, or a stale one |
 | `TRUST_REGISTRY_PARSE_ERROR` | The registry answered in a shape the gateway could not read |
 | `AGENT_CARD_UNAVAILABLE` | Target leg only: the target's agent card could not be fetched; nothing was sent |
 | `IDENTITY_VP_VERIFICATION_FAILED`, `TARGET_AGENT_IDENTITY_UNAVAILABLE` | Target leg only: the target's agent card carries an identity presentation that does not verify, or none; nothing was sent |
-| `TRUST_REGISTRY_METADATA_UNAVAILABLE` | A placeholder names a field the request leaves empty: on the caller leg `input.agent.did`, `provider_did`, `trust_registry_did` or `authority_did`, which come from the caller's identity credential and trust registry extension; on the target leg `provider_did` or `trust_registry_did` from the target's agent card. `error.message` says what is missing; nothing was sent |
+| `TRUST_REGISTRY_METADATA_UNAVAILABLE` | A placeholder names a field the request leaves empty: on the caller leg `input.agent.did`, `provider_did`, `trust_registry_did` or `authority_did`, which come from the caller's identity credential and trust registry extension; on the target leg `provider_did` or `trust_registry_did` from the target's agent card. `error.message` says what is missing; nothing was sent. With a `from_jwt_claim` or `from_api_key` slot the caller leg never has the body's claims ([policies.md](policies.md#the-four-input-documents)) |
 
 A registry that is down delays every request on the surface by the wait, at least 10 s unless `timeout_secs` is
 set, and with the policy above refuses them all: when the link to the registry's mediator has dropped, the
@@ -472,8 +619,8 @@ gateway reconnects once before the 10 s wait, which adds to it (`send_with_recon
 `timeout_secs` caps the whole wait. The elements run in parallel, so the wait is the longest one, not the sum.
 The save itself fails with 400 `Trust Registry reference is not accessible` when `trust_registry_id` is not a
 registry this token may use, with `caller trust_check_list contains duplicate element id '<id>'` when the
-`id` is already on the list, and with `caller trust_check_list has <n> elements (max 10)` past ten elements
-on a leg. A variant that sets its own list replaces the surface's list whole.
+`id` is already on the list. A list has no length limit, but every element, and every authority in it, is a
+query on every request. A variant that sets its own list replaces the surface's list whole.
 
 ### Manage a connection's issuers
 
@@ -504,7 +651,8 @@ cat issuers-before.json
   **Confirm with the user:** identities that DID issues are then attributed to this peer, and the peer's
   requests are admitted even when its own issuer DID cannot be proven. Take the DID from the peer's
   operator: `fabric agent-gateway api get /v1/identity/did-document -o json | jq -r .id` on their gateway
-  prints its gateway DID.
+  prints its gateway DID; it needs a session or a token without scopes, since a token with scopes gets 403
+  there.
 
   ```bash
   jq -n --arg d "$ISSUER_DID" '{issuer_did: $d}' > trusted-issuer.json
@@ -538,8 +686,8 @@ presentation another gateway issued.
 
 | Where | What runs | `input.gateway` |
 | --- | --- | --- |
-| Calling gateway, `fabric://` send | The surface's target policy, only if an engine is compiled ([KI-11](known-issues.md)) | `direction: "outbound"`, `target_id` = the `did` of the remote record on this gateway |
-| Receiving gateway | Appliance-wide gateway policy, then the **self** gateway policy, then the appliance-wide surface policy and the target surface's policy; a surface with OPA on and no compiled policy denies | `direction: "inbound"`, `source_id` = the `did` of the sender's record on this gateway |
+| Calling gateway, `fabric://` send | The gateway caller rule, before anything crosses Fabric; then the surface's target policy, only if an engine is compiled ([KI-11](known-issues.md)) | `direction: "outbound"`, `target_id` = the `did` of the remote record on this gateway |
+| Receiving gateway | Appliance-wide gateway policy, then the **self** gateway policy, then the gateway caller rule on the caller the message names, then the appliance-wide surface policy and the target surface's policy; a surface with OPA on and no compiled policy denies | `direction: "inbound"`, `source_id` = the `did` of the sender's record on this gateway |
 | A remote gateway record's policy | Stored and never evaluated ([KI-22](known-issues.md)) | none |
 
 - `target_id` and `source_id` are the `did` on the peer's record once it is `active`: the DID of the connection
@@ -575,7 +723,7 @@ presentation another gateway issued.
   `Agent trust policy denied the request: <reason>`. When that policy did not compile or fails to evaluate, the
   same answers carry no reason. A surface-policy deny on the calling side is 403
   `Agent trust policy denied the request`.
-- To a `2024-11-05` MCP answer with a complete `result`, or an A2A answer, the receiving gateway adds its own
+- To a session-revision MCP answer with a complete `result`, or an A2A answer, the receiving gateway adds its own
   gateway DID as `x-affinidi-fabric-gateway-did`, for MCP as a string in `result._meta`. When the sending surface
   has an identity slot or `target.identity_injection` other than `static` ([identity.md](identity.md)), the
   calling gateway also adds its gateway DID to the request's MCP `params._meta` or A2A `message.metadata`, as a
@@ -588,6 +736,38 @@ presentation another gateway issued.
   `Invalid MCP identity presentation`. On A2A the request goes on with the identity unverified and no
   `input.identity_binding`, so a policy that relies on the caller's identity must deny when
   `input.identity_binding` is absent.
+- Presentations name their recipient in the proof's `domain`: the peer's DID over Fabric. A gateway refuses a
+  presentation over Fabric that is addressed to another gateway, and one without a `domain` is still accepted
+  from older gateways. To refuse relayed presentations, those another issuer made and the peer passes on, set
+  `require_addressed_presentations` on the peer's record on the receiving gateway: `fabric agent-gateway api put
+  "/v1/gateways/$PEER_ID" --data '{"require_addressed_presentations":true}'` (`Gateway` in
+  `src/gateways/types.rs`). **Confirm with the user:** with it on, a presentation with no `domain` is refused,
+  so turn it on only once the gateways of every issuer in `trusted_issuer_dids` mint addressed presentations.
+- The calling gateway checks the answer too. On an Access Point with a managed identity whose target is
+  `fabric://`, the presentation on an A2A answer or in an MCP answer's `_meta` must verify, be addressed to this
+  gateway and come from one of the connection's issuers, else the caller gets 502; the VP audit log records
+  `identity_binding_verified` or `identity_binding_failed` with `via_fabric: true`. A verified presentation on
+  such an answer is the answering agent's identity when the surface reads identity from the payload. A
+  `2026-07-28` MCP answer already streaming when it is refused just ends early.
+- Each gateway's surface response policy runs on fabric answers: the receiving gateway's on the answer it
+  sends back, and the calling surface's own on what the peer returns, the peer's refusals, 429 and 402
+  included, so a policy that denies by default must allow those, for example by
+  `input.response.status_code`. A denied answer is 403 `response_policy_denied`. `input.response.is_error` is
+  also true for a JSON-RPC error sent with HTTP 200, and policy decisions on requests received over Fabric are
+  audited with `via_fabric: true` ([policies.md](policies.md)).
+- A managed agent serving a peer's request gets a transit token for every Transit Point of its surface, so it
+  can call onward, and a partner that reaches a surface can drive all of its Transit Points with the
+  credentials each sends. The token names the peer gateway, and in Transit Point policy the caller is the peer
+  (`input.transit.caller.fabric`); a caller DID the peer passes on is its assertion, never verified. Decide
+  partner reach per surface with [Limit what a peer can reach](#limit-what-a-peer-can-reach), and keep a
+  sensitive Transit Point on a surface no peer reaches (gateway `docs/FABRIC.md`). A request's trace ID crosses
+  with it, so the two gateways' audit logs share it.
+- A Target or a Transit Point can release a person's delegated credentials to a peer's requests made for them
+  with `delegated_credentials_for_fabric_callers: true`, off by default and only when the receiving surface's
+  caller authentication tells the partner's users apart (a JWT that names an audience, or a resource token).
+  Without it such a request gets 403 `delegation_not_enabled_for_partners`, and a person with no grant 403
+  `consent_not_available_for_partners`; a person connects by calling the surface directly
+  (`releases_target_grants_to_fabric_callers` in `src/config/agent_surface_accessors.rs`).
 - On the direct path, where the caller is not a paired gateway, anyone can send
   `x-affinidi-fabric-gateway-did`, so the gateway does not use it as an anchor: a binding presentation's
   issuer is only reported, as `input.identity_binding.issuer_gateway`. Require the issuer you expect in
@@ -617,8 +797,10 @@ presentation another gateway issued.
 | `"success": false` with `Request timed out - gateway did not respond` from `/v1/gateways/<id>/surfaces` | The peer did not answer discovery within about 5 s | As for the 504 row: [A peer that stops answering](#a-peer-that-stops-answering) |
 | 504 "Gateway did not respond in time" | The peer gateway is down; or slower than the surface's `timeout.request_secs`, else `a2a.fabric_gateway_timeout_ms` (60 s by default); or more requests to that peer wait at the mediator than its per-peer queue cap allows ([What the mediator needs](#what-the-mediator-needs)). A down peer's record still reads `active`, and a ping answers `"success": false` with `Gateway ping timed out - no response received` | [A peer that stops answering](#a-peer-that-stops-answering); calls resume as soon as the peer is back. For a slow peer, raise the surface's `timeout.request_secs`, which sets both the wait and the request's expiry at the mediator (the expiry is capped at 3480 s). For many concurrent calls to one peer, ask the mediator's operator to raise `queued_send_messages_per_peer` |
 | 503 `{"error":"Gateway dispatch capacity unavailable"}` with `retry-after: 1` | The peer's listener for this link is already running `[a2a] max_inflight_dispatches` requests, 256 by default (`dispatch_slot` in `src/gateways/connection_points/ws_listener.rs`); the sending gateway does not retry | Retry after a second; the peer's operator can raise `max_inflight_dispatches` |
-| GW-B stays `pending` with an empty `description` ([KI-56](known-issues.md)), GW-A shows no request, and GW-A's log names the reason | GW-A refused the handshake and logged `Failed to process connection-setup as inviter: <reason>`, with `Invalid connection secret` or `Invalid issuer attestation: ...` as the reason (for the second, also `Issuer attestation rejected for acceptor <did>: <reason>`); or GW-A could not use the invitation and logged `connection-setup on connection point <cp-id> refused: <reason>`, such as `invitation has expired`, `connection point is disabled` or `invitation has already been used` | `Invalid connection secret`: send the secret the connection point was created with. `could not resolve the attestation issuer: ...`: make GW-B's gateway DID document reachable from GW-A on a public host, or set `[did_cache] allow_private_hosts` on a local stack ([What the mediator needs](#what-the-mediator-needs)). `attestation has expired` or `attestation is not yet valid`: the clocks differ; sync both to NTP. An expired, disabled or used invitation: create a new connection point. Then delete GW-B's record and re-run `connect-via-oob`, with a new invitation if `expires_at` has passed |
+| GW-B goes `failed` with `description` `Connection rejected: <reason>`, or stays `pending` while GW-A shows no request; GW-A's log names the reason | GW-A refused the handshake and logged `Failed to process connection-setup as inviter: <reason>`, with `Invalid connection secret` or `Invalid issuer attestation: ...` as the reason (for the second, also `Issuer attestation rejected for acceptor <did>: <reason>`); or GW-A could not use the invitation and logged `connection-setup on connection point <cp-id> refused: <reason>`, such as `invitation has expired`, `connection point is disabled` or `invitation has already been used` | `Invalid connection secret`: send the secret the connection point was created with. `could not resolve the attestation issuer: ...`: make GW-B's gateway DID document reachable from GW-A on a public host, or set `[did_cache] allow_private_hosts` on a local stack ([What the mediator needs](#what-the-mediator-needs)). `attestation has expired` or `attestation is not yet valid`: the clocks differ; sync both to NTP. An expired, disabled or used invitation: create a new connection point. Then delete GW-B's record and re-run `connect-via-oob`, with a new invitation if `expires_at` has passed |
 | GW-B's log shows `Inviter issuer attestation rejected: ...` and its record never goes `active` | GW-A's attestation did not verify, for the same reasons the other way round | Fix it on GW-A, then [Connect two gateways](#connect-two-gateways) again |
+| 409 `mediator_access_refused` on `.../continue`, naming a DID's `role` and `did` | The mediator still refuses that DID | Have its administrator add the DID, then continue again ([Pair through a mediator that admits only listed DIDs](#pair-through-a-mediator-that-admits-only-listed-dids)) |
+| `connection-points create` or `connect-via-oob` fails on a mediator in `explicit_allow` mode | The mediator refuses the new DIDs before anyone could add them | Pair with `await_mediator_access: true` ([Pair through a mediator that admits only listed DIDs](#pair-through-a-mediator-that-admits-only-listed-dids)) |
 | 400 "Gateway is not awaiting approval" / 404 "Pending connection context not found" | Wrong record or approved twice / approval context gone | Approve only `awaiting-approval`; else new invitation |
 | 400 "Can only create connection points for self gateway" | `gateway_id` is a remote record | Use the `self` record's ID |
 | `Failed to retrieve OOB invitation: "OOB URL blocked by egress policy"` on `connect-via-oob` | The `oob_url` host is a loopback, private, link-local or ULA address | Give the mediator a public address ([What the mediator needs](#what-the-mediator-needs)) |
@@ -638,6 +820,7 @@ presentation another gateway issued.
 | 502 or 504 "Modern Fabric transport is unavailable" on an MCP surface | A `2026-07-28` MCP request, which crosses as a framed stream, failed: 504 when the peer did not answer in time, including when the peer left the refusal unanswered because 16 refusals already await an answer; 502 otherwise, for example when the peer does not expose the surface to this gateway | For 504, as in the 504 row. For 502, ask the peer's operator for its `Rejecting Fabric Open` log lines and its exposure for this gateway ([Limit what a peer can reach](#limit-what-a-peer-can-reach)) |
 | 429 with `Retry-After: 5`, JSON-RPC `-32603` `Too many concurrent MCP requests over Fabric`, on an Access Point or Transit Point | A framed-stream cap is full, on this gateway or on the peer, which refuses with `capacity_reached`: 8 request streams and 8 `subscriptions/listen` streams per peer, 16 of each per surface, 128 in each direction (`capacity_response` in `src/proxy/fabric_forward.rs`) | Retry after the interval. A forwarded `subscriptions/listen` can hold its slot for up to an hour, so let long-lived listens end, or spread the callers over more surfaces |
 | 502 "OOB connection failed: ..." / 409 "Trust registry connection is not approved yet" | Registry URL bad, blocked or unreachable (record kept, `failed`) / not approved yet | Delete the record, fix the URL and re-create / wait for `connected` |
+| A registry shows `failed` after its mediator refused the link | The mediator rejected the registry's connection | `fabric agent-gateway api post /v1/trust-registries/<tr-id>/reconnect`, which rebuilds the link from the stored keys; a failed reconnect is 502 and leaves the record as it was |
 | 502 "OOB connection failed: ... Failed to enable WebSocket: TransportError(\"WebSocket isActive? command timed out\")" on `trust-registries create` | With `did_method` `web`, the registry's mediator could not fetch `/trust-registries/<tr-id>/did.json` from this gateway over HTTPS (inference) | Serve that path over HTTPS with a certificate the mediator trusts, or re-create with `did_method: "peer"` |
 | 502 "Failed to list records: Problem report [e.p.msg.unauthorized]: Unauthorized: DID <did> is denied by authorization policy" | The registry approved the link but its policy for `our_did` still denies | Ask the registry administrator to allow that DID ([Connect a trust registry](#connect-a-trust-registry)) |
 | `tr_registered: false` on `issuers create`, and `Failed to register issuer in trust registry (non-fatal)` in the log | The registry refused the write, for example for want of a `create` grant (inference), or did not answer | Fix the grant, then `register-trust-registry` ([Register an issuer](#register-an-issuer-in-a-trust-registry)) |
@@ -651,7 +834,9 @@ changes a record or anything on the peer. One has a side effect here: when the p
 gateway checks its own mediator account and, if the mediator dropped it or closed its receive list, restarts the
 link's connection point or re-opens the list. Every connected connection point also runs that check by itself
 every 30 seconds, and logs a repair that fails at `warn` (`ACCOUNT_CHECK_INTERVAL` in
-`src/gateways/connection_points/account_watch.rs`).
+`src/gateways/connection_points/account_watch.rs`). A mediator refusal in either form it sends, a problem
+report or a trust-task error, counts. A probe the mediator leaves unanswered is retried after 5 seconds, and a
+second unanswered probe in a row restarts the listener, then the fourth, the eighth and so on.
 
 1. `fabric agent-gateway api post "/v1/mediators/$MEDIATOR_ID/trust-ping" -o json`: this gateway's mediator answers.
 2. `fabric agent-gateway connection-points list -o json`: the link's connection point reads `connected`.
@@ -675,9 +860,8 @@ surface is still active.
 - [KI-11](known-issues.md): `fabric://` send allows when no target engine is compiled.
 - [KI-22](known-issues.md): a remote gateway record's policy is never evaluated.
 - [KI-47](known-issues.md): per-tool MCP policies on the receiving gateway see unchecked `input.jwt` claims.
-- [KI-56](known-issues.md): a refused handshake can leave GW-B `pending` with no reason.
 - Also, not listed as known issues: a disabled connection point refuses only new handshakes on its invitation
   and `2026-07-28` MCP streams that arrive on it, and still carries every other request on its links; a
   mediator's `disabled` status changes nothing; connection point reads expose the connection secret.
 
-Sources: [Gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/gateways/), [Agent validation via Trust Registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/agent-validation-via-trust-registry/), [Connect two gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/connect-gateways/), [Connection point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/connection-point/), [Gateway reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/gateway/), [Mediator](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/mediator/), [Trust registries](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/trust-registry/), [Issuer reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/trust-registries/issuer/); gateway source: `src/gateways/handlers.rs`, `src/gateways/connection_points/message_processor.rs`, `src/gateways/connection_points/ws_listener.rs`, `src/proxy/handler.rs`, `src/proxy/fabric_stream/mod.rs`, `src/trust_registries/communication.rs`, `docs/FABRIC.md`, `docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`, `docs/POLICY.md`, `src/gateways/connection_points/account_watch.rs`; fabric's `src/commands.rs`.
+Sources: [Gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/gateways/), [Agent validation via Trust Registry](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/agent-validation-via-trust-registry/), [Connect two gateways](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/connections/connect-gateways/), [Connection point](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/connection-point/), [Gateway reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/gateway/), [Mediator](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/gateways/mediator/), [Trust registries](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/connections/trust-registry/), [Issuer reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/trust-registries/issuer/); gateway source: `src/gateways/handlers.rs`, `src/gateways/mediator_access.rs`, `src/gateways/connection_points/message_processor.rs`, `src/gateways/connection_points/ws_listener.rs`, `src/proxy/handler.rs`, `src/proxy/fabric_stream/mod.rs`, `src/trust_registries/communication.rs`, `src/trust_registry_verification/trust_check_element.rs`, `docs/FABRIC.md`, `docs/PER_GATEWAY_MEDIATOR_FEDERATION.md`, `docs/DEPLOYMENT_REQUIREMENTS.md`, `docs/POLICY.md`, `src/gateways/connection_points/account_watch.rs`; fabric's `src/commands.rs`.

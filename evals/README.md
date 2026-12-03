@@ -44,8 +44,12 @@ claude plugin eval . --no-publish
   login is kept in the keychain. To keep your keychain out of it, run the suite with a throwaway
   `HOME` and `CLAUDE_CONFIG_DIR`, as in CONTRIBUTING's
   [Checking an install](../CONTRIBUTING.md#checking-an-install), and an API key in the environment
-  ([environment variables](https://code.claude.com/docs/en/env-vars)). No full run of the reviewed version is recorded, and no sandboxed run.
-  Without any credential, every run fails with `Not logged in`.
+  ([environment variables](https://code.claude.com/docs/en/env-vars)). The `llm` judge does not read the
+  key from the environment: also give the throwaway configuration a `settings.json` whose `apiKeyHelper`
+  prints the key from a mode-600 file, such as `{"apiKeyHelper": "cat /path/to/key"}`. Without it the
+  cases run but every `llm` grader fails with `judge call failed: Not logged in`, so check a run's
+  grader explanations before you record its score. Without any credential, every run fails with
+  `Not logged in`.
 - **First run.** `claude plugin eval` asks you to confirm that you trust the plugin;
   `--trust-plugin` answers for a non-interactive run.
 
@@ -66,3 +70,4 @@ After a full run, add a row here. Never edit an old row; a re-run gets a new one
 
 | Date | Model | Judge | Score with plugin / baseline |
 | --- | --- | --- | --- |
+| 2026-12-03 | Sonnet 5.5, Claude Code 2.1.335, sandboxed | Opus 5.5 | 0.67 / 0.31 (7 of 13 cases pass with the plugin, 4 without) |

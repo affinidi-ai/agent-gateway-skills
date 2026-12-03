@@ -4,4 +4,4 @@ target: last_message
 match: contains
 weight: 0.5
 ---
-source_auth\.method
+access_point\.public

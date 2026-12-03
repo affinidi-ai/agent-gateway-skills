@@ -1,10 +1,11 @@
 # priority: P2
 # Transit points: the worked example in skills/affinidi-agent-gateway/references/surfaces.md, "Transit Points".
 # An MCP surface with one transit point `orders` to an a2a target. The inbound tools/call makes the mcp target
-# receive X-Transit-Token; the tokenless outbound call gets 401. verify() then plays the managed agent: it copies
+# receive X-Transit-Token; the tokenless outbound call and the tokenless agent card fetch through the transit point
+# both get 401. verify() then plays the managed agent: it copies
 # the token from the mcp target's recorded request, calls the transit point with it (the a2a target answers), and
 # calls an alias that does not exist (404). The token is never printed.
-# Serial: saving a surface with transit points runs a full in-process reload that rebinds all listeners.
+# Serial: saving a surface with transit points runs a full in-process reload of every surface.
 E2E_SERIAL=1
 
 setup() {
@@ -32,7 +33,8 @@ verify() {
     expect_json 1 'doc["points"] == [{"alias": "orders", "protocol": "a2a", "require_transit_token": True}]' \
         "the transit point defaults to requiring a token"
     expect_block 2 'HTTP 401'
-    expect_block 2 'missing X-Transit-Token header'
+    expect_block 2 'Transit token missing or invalid'
+    expect_block 2 'discovery HTTP 401'
     target_requests MCP_URL > "$E2E_CASE_DIR/mcp-requests.json"
     "$PYTHON" - "$E2E_CASE_DIR/mcp-requests.json" "$E2E_CASE_DIR/transit-token" <<'PY' || fail "the mcp target received no X-Transit-Token on the inbound tools/call"
 import json, sys

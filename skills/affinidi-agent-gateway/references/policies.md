@@ -35,6 +35,10 @@ jq -c '{status, inbound: .access_point.inbound_policy, target: .target.policy, t
 echo "data plane: $(jq -r '.access_point.listen_address + .access_point.route' before.json)"
 ```
 
+A policy decides only for callers the surface admits. A new surface is closed: it refuses a missing or invalid
+credential with 401, and every request with 503 while it has no caller authentication, before any policy runs
+([surfaces.md](surfaces.md#the-model)). The recipes here assume a surface that serves callers already.
+
 `fabric agent-gateway policies impact <id>` counts the surfaces and gateways that use a definition and says whether it is
 enforced appliance-wide. It does not count per-tool MCP policies or MCP Tool Gating conditions, so also search
 `fabric agent-gateway surfaces list -o json` for the ID.
@@ -61,10 +65,13 @@ A direct inbound request runs these steps in order, and the first deny is final:
 
 1. appliance-wide gateway plane, then the gateway policy (403 problem+json);
 2. per-tool MCP policies, on `tools/call` only (HTTP 200, `-32000`);
-3. Access Point `inbound_policy`, then the appliance-wide surface plane, then `target.policy` (403 JSON, or HTTP
+3. the gateway caller rule (`caller_deny`), once the caller's identity is resolved and before the caller-leg Trust
+   Check: appliance-wide members, then the gateway's own (403 problem+json, as step 1;
+   [Gateway and appliance-wide planes](#gateway-and-appliance-wide-planes));
+4. Access Point `inbound_policy`, then the appliance-wide surface plane, then `target.policy` (403 JSON, or HTTP
    200 `-32001` on `tools/call`);
-4. MCP Tool Gating on `tools/call`;
-5. forward upstream, then the `tools/list` filter and the response policy.
+5. MCP Tool Gating on `tools/call`;
+6. forward upstream, then the `tools/list` filter and the response policy.
 
 - A `2026-07-28` request to a `proxy://` target runs every step, as for an `http(s)` target. A `2024-11-05` request
   runs step 1, then `inbound_policy` and `target.policy`, then the per-tool policies and MCP Tool Gating on
@@ -82,7 +89,13 @@ A direct inbound request runs these steps in order, and the first deny is final:
   Access Point, surface-plane or target policy sees them, and a deny-all `target.policy` still lets them through
   ([protocols.md](protocols.md)). One that sends `MCP-Protocol-Version: 2026-07-28` gets 405 before step 1.
 - Outbound Transit Point calls run the gateway, surface-outbound and Transit Point policies, then Transit Point
-  gating, never the appliance-wide planes.
+  gating, never the appliance-wide planes. A variant's Transit Point runs the gating and policies of the surface's
+  Transit Point with the same alias; the save refuses a variant that sets others.
+- The response policy runs on direct answers, A2A event streams (each event), answers from `a2a-proxy://` and from
+  MCP targets that only speak the Legacy SSE transport, answers sent back over Fabric, and the answer a
+  `fabric://` target gets back (`src/proxy/handler/response_policy.rs`). On a `2026-07-28` MCP answer it checks
+  only the complete result. It never runs on an MCP answer to a session revision that the upstream streams as
+  `text/event-stream`, except `tools/list`.
 
 ## The package names
 
@@ -126,14 +139,29 @@ Keys with no value are absent, never `null`, except `error` inside each `trust_c
 | `http` | `method`, `path`, `headers` minus sensitive ones | yes | yes | yes | yes, the transit request path |
 | `gateway` | `direction`, `source_id`, `target_id` | `inbound` | `inbound` | `inbound` | `outbound`, `target_id` = TP `target_endpoint` |
 | `channel` | `config_id` (surface ID), `name`, `variant_alias` | yes | yes | yes | yes |
-| `source_auth` | tagged by `method` (below) | yes | yes | yes | only when the Transit Point sets `mcp_http.authorization` |
+| `source_auth` | tagged by `method` (below) | yes | yes | yes | only for a client the Transit Point verified itself, by `mcp_http.authorization` or its own `source_auth` |
+| `transit` | `caller`: the end user the transit token names, `{verified, verification, identity_source, user_identity_hash, did, fields, fabric}`; `client`: the client the Transit Point verified, `{verification, method, user_identity_hash, subject}` | no | no | no | yes, on every Transit Point evaluation |
 | `mcp` | `method`, `tool_name`, `params`, more on a `2026-07-28` request (below) | MCP surfaces | MCP surfaces | MCP surfaces | MCP surfaces |
 | `a2a` | `method` as the caller spelled it, `method_canonical`, `message` | A2A surfaces | A2A surfaces | A2A surfaces | A2A surfaces |
-| `agent` | trust-registry context, `did`, `did_verified`, `did_verification` | yes | yes, `did` as sent | yes, `did` falls back to `extension_identity.did` | the target agent |
-| `extension_identity` | `did`, `identity_hash`, `verified`, `verification` (`vp`, `vp_unanchored`, `source_auth` or `unverified`) | no | yes | yes | no |
-| `payment`, `identity_binding` | payment and binding results | no | yes | yes | no |
-| `trust_check_results` | Trust Check outcomes, as `caller` and `target` lists ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)) | not set (the Trust Check runs later) | yes | yes | yes |
+| `agent` | trust-registry context, `did`, `did_verified`, `did_verification` | yes, with no `did` under a credential slot (below) | yes, `did` as sent, except under a credential slot (below) | yes, `did` falls back to `extension_identity.did` | the target agent |
+| `extension_identity` | `did`, `identity_hash` (absent for a DID used as given), `verified`, `verification` (`vp`, `vp_unanchored`, `source_auth` or `unverified`) | no | yes | yes | the managed agent, when it has an identity; scope an inbound-only rule with `not input.transit` |
+| `payment` | `{required, rail, amount, currency}`, the last three only when set: whether the request is chargeable; payment is taken after policy | yes | yes | yes | no |
+| `identity_binding` | binding results | no | yes | yes | no |
+| `trust_check_results` | Trust Check outcomes, as `caller` and `target` lists, plus `managed_agent` on a Transit Point ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)) | not set (the Trust Check runs later) | yes | yes | yes |
 | `metadata` | never set ([KI-24](known-issues.md)) | | | | |
+
+- With a `from_jwt_claim` or `from_api_key` inbound identity slot, the gateway never takes the caller's DID from
+  the request body. The gateway policy runs before identity resolution, so there `input.agent` has no `did` and
+  none of the body's trust-registry, provider, authority, issuer or Agent DNA claims. The gateway caller rule,
+  the caller-leg Trust Check, `inbound_policy` and `target.policy` see the DID the token or key derives, or none
+  for a caller the slot leaves unidentified, and the body's claims only when the body named that same DID
+  (`bind_credential_caller_did` in `src/proxy/handler.rs`, `AgentContext::bind_caller_did` in
+  `src/surface_context/mod.rs`). In the reviewed version this holds for `from_jwt_claim` too: a gateway rule such
+  as `input.agent.did == "did:web:partner.example"` that matched a DID the caller sent now denies every caller,
+  and a caller-leg Trust Check reading `provider_did` or `trust_registry_did` fails with
+  `TRUST_REGISTRY_METADATA_UNAVAILABLE` unless the body names the derived DID
+  ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)). Test `input.source_auth` in the gateway policy, and the
+  derived DID after it.
 
 - For a `2024-11-05` request to a `proxy://` target the input carries only `http`, `gateway`, `channel`,
   `source_auth`, `mcp`, `payment`, `agent` and `trust_check_results`, and `agent` is always built. The `did`
@@ -141,8 +169,13 @@ Keys with no value are absent, never `null`, except `error` inside each `trust_c
 
 - `source_auth` is `{"method":"jwt_bearer","subject","claims"}`, `{"method":"api_key","key_name"}`,
   `{"method":"did_auth","did"}`, `{"method":"mtls","principal","fingerprint","subject_dn","issuer_dn","sans"}` or
-  `{"method":"failed","attempted_method","reason"}`. Validated JWT claims are `input.source_auth.claims`; an API-key
-  caller has no `subject`. On an MCP surface that sets `mcp_http.authorization`, a caller with a valid token from
+  `{"method":"failed","attempted_method","reason"}`. `method` is the caller authentication method that verified
+  this request, when the Access Point has several. Validated JWT claims are `input.source_auth.claims`, and
+  `subject` is the value of the JWT verification strategy's `principal_claim` (`sub` unless set); an API-key
+  caller has no `subject`. `failed` reaches policy only on a public Access Point (`access_point.public: true`):
+  a closed one, or one stored without `public` that has caller authentication, refuses a missing, invalid or
+  doubled credential with 401 first (`SourceAuthContext` in `src/surface_context/mod.rs`, `on_failure` on
+  `CallerAuthentication` in `src/config/agent_surface.rs`). On an MCP surface that sets `mcp_http.authorization`, a caller with a valid token from
   the gateway's MCP issuer is `jwt_bearer` with that token's `subject` and `claims`, and a bad token is challenged
   before any policy runs ([identity.md](identity.md#mcp-client-sign-in)).
 - `mcp` is built only on MCP surfaces. A `2024-11-05` request needs a JSON-RPC `id`, and its `tool_name` is
@@ -183,8 +216,12 @@ sets `mcp_http.authorization` removes the `Authorization` header before any poli
 grant on `input.source_auth` in `inbound_policy` or `target.policy` instead.
 
 **`ResponsePolicyInput`**, response slots: `response` {`status_code`, `body` for JSON bodies, `content_type`,
-`is_error`}, `caller` {`did`, `identity_source`, `dna_uai`} and `surface` {`id`, `name`, `protocol`}; no `http`,
-`gateway` or `source_auth`.
+`is_error`}, `caller` {`did`, `identity_source`, `dna_uai`} and `surface` {`id`, `name`, `protocol`}; no `http` or
+`gateway`. `is_error` is true for a status of 400 or above and for a JSON body with a non-null `error`, such as a
+JSON-RPC error sent with 200. A Transit Point's response policy also gets the `transit`, `source_auth` and
+`extension_identity` its request policies see; an inbound one has none of them, so a response policy shared with
+inbound legs must not decide on `input.transit` (`ResponsePolicyInput::for_transit_point` in
+`src/proxy/response_policy.rs`).
 
 **`{sts}`**: the gateway policy also authorises STS issuance, with `input.sts` {`grant`, `client_id`, `subject`,
 `actor`, `audience`, `scope`, `requested_token_type`, plus `resource` and `issuer` on the MCP issuer's token
@@ -199,7 +236,9 @@ unless it also allows on `input.sts` (`GatewayPolicyEvaluator` in `src/sts/polic
 **Before.** Use a copy of the surface or one short window, and an anonymous or test caller. The reason leaves out
 `http.headers` (the caller's key or JWT) but keeps `source_auth.claims` and the message or tool arguments. On MCP
 `tools/call` it goes back to the caller in the `-32001` message; on A2A it goes to the audit log.
-Never marshal the whole input.
+Never marshal the whole input. The dashboard's Capture view shows the same input live, with no deny, to a user
+with `surfaces.edit` and `policies.edit` once an administrator turns on the `policy_input_capture` feature flag;
+it has no fabric command (`src/policies/input_capture.rs`).
 
 **Change.**
 
@@ -403,8 +442,9 @@ the previous recipe, which filters `tools/list` except on `fabric://` and for a 
 `fabric agent-gateway surfaces update <surface-id> --file surface.json`.
 
 **If it fails.** `-32603 Internal error: policy evaluation failed`: an entry names an unknown or empty definition,
-its Rego does not load or compile, or evaluation errors; per-tool definitions compile on every call, and the
-reason is only in the gateway log, `Failed to evaluate MCP tool policy`. A tool with no entry and no `"*"` is
+its Rego does not load or compile, or evaluation errors; the reason is in the gateway log,
+`Failed to evaluate MCP tool policy`, and the audit records the decision as `error`:
+`fabric agent-gateway audit list --scope mcp_tool --decision error -o json`. A tool with no entry and no `"*"` is
 denied with the audit reason `No MCP tool policy configured for tool '<t>'`, and a `tools/call` with no
 `params.name` with `MCP tools/call request is missing params.name`.
 A rule on `input.mcp.method == "<tool>"` never matches: the tool is `input.mcp.params.name`.
@@ -537,9 +577,9 @@ curl -sS "${SURFACE_URL:?}" -H 'Content-Type: application/json' -H 'Accept: appl
 ```
 
 And Rego that does not parse is stored behind a valid `package` line: `update` answers as usual, and only the log
-says `Failed to recompile OPA policy for channel`. Every surface that uses the definition, other than as a per-tool
-policy or a gating condition, then drops all its compiled policy engines (`update_channel_policy` in
-`src/policies/surface_manager.rs`), so its `target.policy` answers 403 `OPA policy enforcement is enabled but no
+says `Failed to recompile OPA policy for channel`. Every surface that uses the definition in any slot, a per-tool policy or a gating
+condition included (`surface_references_policy` in `src/identity/handlers/policy_definitions.rs`), is recompiled and
+then drops all its compiled policy engines (`update_channel_policy` in `src/policies/surface_manager.rs`), so its `target.policy` answers 403 `OPA policy enforcement is enabled but no
 policy is loaded for this channel` (`-32001 ... no policy is loaded for this channel` on `tools/call`) until an
 update compiles; `fabric://` send skips the policy instead ([KI-11](known-issues.md)). `policies create` stores
 it the same way, as version 1 with no error, and it fails the same way once attached. Simulate catches it; `create`
@@ -583,7 +623,7 @@ curl -sS "${SURFACE_URL:?}" -H 'Content-Type: application/json' -H 'Accept: appl
 
 **If it fails.** Every call denied with `no policy is loaded for this channel` after an update: the new Rego did not
 compile (log `Failed to recompile OPA policy for channel`); simulate it, fix it and update again. No effect after
-an update: a gateway lists the id only in `policy_definition_ids`, or a surface uses it only as a gating condition.
+an update: a gateway lists the id only in `policy_definition_ids`.
 A definition you delete and create again under the same ID reaches a surface only when the surface is saved again
 (`fabric agent-gateway surfaces update <surface-id> --file surface.json`), because `policies create` recompiles
 nothing.
@@ -600,6 +640,36 @@ simulate first.
 then each of `policy_definition_ids` are evaluated, first deny wins; `"enabled": false` or `{"opa_policy_config":
 null}` stops enforcement. One member that fails to compile denies everything
 ([KI-23](known-issues.md)). If it is default-deny, give it an `input.sts` rule, or STS stops issuing tokens.
+
+**Caller rule.** A gateway definition, the self gateway's or an appliance-wide one, may also define
+`caller_deny`, a set of reasons to refuse the caller, so that one policy refuses unproven callers of every
+surface:
+
+```rego
+package gateway.policy
+
+default allow := true
+
+caller_deny contains "caller identity not proven" if {
+    not input.extension_identity.verified
+}
+```
+
+`allow` runs where it always did, before the caller is identified. `caller_deny` runs once the caller's identity is
+resolved, before the caller-leg Trust Check and every surface policy, on direct requests, on the sending gateway of
+a `fabric://` target and on Fabric receive. It sees `input.extension_identity` and `input.agent` (`did`,
+`did_verified`, `did_verification`, `identity_issuer_did`), but no `trust_check_results`. An empty set allows; any
+reason denies, finally; a value that is not a set of strings, or an evaluation error, denies. Appliance-wide
+members run first, and a `monitor_only` one only logs `monitor-only appliance-wide caller rule would deny`. The
+caller gets 403 `Request blocked by gateway policy`, or `Request blocked by appliance-wide policy`, never the
+reasons; with `policy_decision` audit on
+([operations.md](operations.md#turn-on-audit-events-without-switching-others-off)), its record has scope `gateway`,
+`stage: "caller"` and the reasons, sorted, in `deny_reason`. It does not run on MCP `GET` and `DELETE` streams, on a `2024-11-05` request to a `proxy://`
+target, on the Legacy SSE `GET /sse` open of a `fabric://` MCP target, on Transit Points or on public discovery
+reads, so a surface on those paths keeps its own rule; STS checks only `allow`. Simulating a gateway definition
+(`/v1/policy-definitions/<id>/simulate`) returns the result as `caller_rule` (`allow`, `reason`). A policy without `caller_deny` changes nothing
+(`check_gateway_caller_rule` in `src/proxy/handler.rs`, `evaluate` in `src/policies/caller_rule.rs`,
+`enforce_gateway_caller_rule_for_fabric` in `src/gateways/connection_points/message_processor.rs`).
 
 **Appliance-wide.** `fabric agent-gateway api get /v1/policy-assignments > assign.json`, edit, then
 `fabric agent-gateway api put /v1/policy-assignments --file assign.json`. The PUT replaces the whole
@@ -628,19 +698,21 @@ entry must be enabled and must parse.
 | Update with Rego that does not parse | stored; every surface that uses it in a surface slot drops its engines and denies (`fabric://` send allows, [KI-11](known-issues.md)), a per-tool entry answers `-32603` from the next call, a gateway member denies everything ([KI-23](known-issues.md)), and an enforced appliance-wide member denies its whole plane |
 | Definition disabled or deleted | still enforced in surface and gateway slots; a disabled per-tool definition is skipped, and a tool whose every entry is skipped is allowed; a deleted one denies from the surface's next recompile ([KI-10](known-issues.md)) |
 | Undefined `allow` | deny |
-| Outbound or Transit Point policy set, not compiled, or evaluation errors | 403 problem+json, `detail` `Request blocked by surface policy`; the cause is only in the log and the audit record |
+| Outbound or Transit Point policy set, not compiled, or evaluation errors | 403 problem+json, `detail` `Request blocked by surface policy`; the cause is only in the log and the audit record. A deny by the Transit Point's own policy with a `deny_reason` ends the `detail` with `: <deny_reason>`, so keep request data out of it |
 | Response policy denies, errors or has no engine | 403 `{"error":"Response blocked","code":"response_policy_denied"}`; for a `2024-11-05` request to `proxy://`, HTTP 200 `-32000` with the policy's reason, or `Response blocked by policy` when it errors or gives none |
-| A `2024-11-05` MCP request whose upstream answers `text/event-stream` (not `tools/list`) | response policy never runs |
+| An MCP request on a session revision whose upstream answers `text/event-stream` (not `tools/list`) | response policy never runs ([protocols.md](protocols.md)) |
 | `fabric://` send, no compiled engine | allowed ([KI-11](known-issues.md)) |
 | Fabric receive, surface OPA on, no compiled engine or an evaluation error | 403 `Agent trust policy denied the request`, or HTTP 200 `-32001` `Tool '<t>' is not allowed by policy` on `tools/call`, with no reason |
 | Gating condition with the wrong package | counts as false, so a deny gate stops denying |
 
 ## Rego examples
 
-Simulate each one with the deny input given with it, and check that `allow` is false.
+Simulate each one with the deny input given with it, and check that `allow` is false. The dashboard's policy
+editor also starts from a gallery of templates; it has no fabric command.
 
-**R1. Require a validated JWT, block one organisation** (`inbound_policy` or `target.policy`). A token that fails
-validation arrives as `source_auth.method == "failed"`. Deny input: `{"source_auth": {"method": "jwt_bearer", "subject": "u1", "claims": {"org": "blocked-org.example"}}}`.
+**R1. Require a validated JWT, block one organisation** (`inbound_policy` or `target.policy`). On a public Access
+Point a token that fails validation arrives as `source_auth.method == "failed"`; a closed one refuses it with 401
+before policy. Deny input: `{"source_auth": {"method": "jwt_bearer", "subject": "u1", "claims": {"org": "blocked-org.example"}}}`.
 
 ```rego
 package surface.policy
@@ -736,7 +808,8 @@ deny_reason := sprintf("A2A method %v is not allowed on this surface", [input.a2
 | `tools/list` returns fewer tools, or none | `target.policy` denies the per-tool probe, which has no `trust_check_results` | allow each listed tool name on `tools/list`, as R3 does |
 | permissive Rego still denies | wrong package, or a path never set (`input.caller.*`, `input.jwt` outside per-tool policies) | capture the real input |
 | an A2A rule stops v0.3 or v1.0 callers only | it tests `input.a2a.method` with one spelling, names one role spelling, or tests `part.kind` | match `input.a2a.method_canonical` (R5), both role spellings and `part.text` (the refund recipe) |
-| HTTP 200 `-32603` `Internal error: policy evaluation failed` | a per-tool entry's definition is unknown, empty, does not compile or errors | read `Failed to evaluate MCP tool policy` in the log |
+| HTTP 200 `-32603` `Internal error: policy evaluation failed` | a per-tool entry's definition is unknown, empty, does not compile or errors | `fabric agent-gateway audit list --scope mcp_tool --decision error -o json`, then `Failed to evaluate MCP tool policy` in the log |
+| a policy failed rather than denied | evaluation error: the decision is recorded as `error`, not `deny` | `fabric agent-gateway audit list --category policy_decision --decision error -o json`; `--scope mcp_tool_list` shows the `tools/list` filter's decisions |
 | audit reason `No MCP tool policy configured for tool '<t>'` | per-tool policies are set and the tool has no entry and there is no `"*"` | add an entry or a `"*"` default |
 | an MCP GET stream or `DELETE` is not denied | those never reach the surface policies | block them at the network, or accept them: neither reaches the upstream |
 | every request 403 `Request blocked by gateway policy` after an edit | a gateway policy member failed to compile | simulate, fix, update ([KI-23](known-issues.md)) |
@@ -750,4 +823,4 @@ deny_reason := sprintf("A2A method %v is not allowed on this surface", [input.a2
 [KI-47](known-issues.md).
 Details and workarounds: [known-issues.md](known-issues.md).
 
-Sources: [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [OPA policies reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/opa-policies/), [Apply OPA policies to your gateway and surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-opa-policies/), [Apply policy to outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-policy-to-outbound-calls/), [Control MCP tool access with per-tool policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/control-mcp-tool-access-with-per-tool-policies/), [Use JWT claims to control access to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/use-jwt-claims-to-control-access-to-a-surface/), [Validate bearer tokens on a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/validate-bearer-tokens-on-a-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/); gateway source: `src/proxy/handler.rs`, `src/identity/handlers/policy_definitions.rs`, `src/proxy/outbound_handler.rs`, `src/surface_context/mod.rs`, `src/policies/opa.rs`, `src/policies/surface_manager.rs`, `src/policies/gateway_manager.rs`; fabric's `src/commands.rs`, `src/tool_gate_preview.rs`.
+Sources: [OPA policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/concepts/opa-policies/), [OPA policies reference](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/surfaces/opa-policies/), [Apply OPA policies to your gateway and surfaces](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-opa-policies/), [Apply policy to outbound calls](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/apply-policy-to-outbound-calls/), [Control MCP tool access with per-tool policies](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/control-mcp-tool-access-with-per-tool-policies/), [Use JWT claims to control access to a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/policies/use-jwt-claims-to-control-access-to-a-surface/), [Validate bearer tokens on a surface](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/how-to-guides/access/validate-bearer-tokens-on-a-surface/), [Add identity and access control](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/secure-a-surface/); gateway source: `src/policies/caller_rule.rs`, `src/proxy/handler.rs`, `src/proxy/handler/response_policy.rs`, `src/proxy/response_policy.rs`, `src/identity/handlers/policy_definitions.rs`, `src/proxy/outbound_handler.rs`, `src/surface_context/mod.rs`, `src/config/agent_surface.rs`, `src/policies/opa.rs`, `src/policies/surface_manager.rs`, `src/policies/gateway_manager.rs`, `src/policies/input_capture.rs`; fabric's `src/commands.rs`, `src/tool_gate_preview.rs`.

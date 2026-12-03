@@ -194,16 +194,31 @@ approve every request, and the `idp` server issues a token to any client, so run
 network you trust. Each run picks a random secret that the test servers ask for before they return or
 clear the requests they recorded, and the servers start without `FABRIC_TOKEN`.
 
-The delegation cases can run on loopback instead, against a gateway configured for testing to accept exact
-loopback URLs as OAuth endpoints; without that configuration, leave `E2E_LOOPBACK_TARGETS` unset so `--lan`
-uses the LAN address. Set `E2E_LOOPBACK_TARGETS` to comma-separated `KIND:PORT`
-entries, such as `idp:18101`: `start_target KIND --lan` then listens on `127.0.0.1` on the next port
-listed for that kind and exports `LAN_HOST=127.0.0.1`. The gateway must accept
-`http://127.0.0.1:PORT/authorize` and `http://127.0.0.1:PORT/token` for each `idp` port, and the
-callback URL `http://127.0.0.1:<gateway port><oauth_callback_route>/e2e-idp-<run id>`, so set
-`E2E_RUN_ID` to the run ID that URL names. When a case's cleanup fails, its provider stays behind
-and the next run with the same run ID cannot create it. List only kinds the gateway accepts on
-loopback: an MCP proxy's `base_url` never is, so `mcp-proxy-rest` still needs the LAN address.
+Targets can run on loopback instead, against a gateway configured for testing to accept exact loopback URLs as
+OAuth endpoints. The gateway's
+[credential delegation document](https://github.com/affinidi-ai/agent-gateway/blob/main/docs/CREDENTIAL_DELEGATION.md#https-token-endpoints)
+says which test settings admit listed loopback endpoints; list each `idp` URL below exactly. Without that
+configuration, leave `E2E_LOOPBACK_TARGETS` unset so `--lan` uses the LAN address. Set
+`E2E_LOOPBACK_TARGETS` to comma-separated `KIND:PORT` entries, such as `idp:18101`: `start_target KIND --lan` then listens on `127.0.0.1` on the next port listed for that kind and exports
+`LAN_HOST=127.0.0.1`. The gateway must accept `http://127.0.0.1:PORT/authorize` and
+`http://127.0.0.1:PORT/token` for each `idp` port. List only kinds the gateway accepts on loopback: an MCP
+proxy's `base_url` never is, so `mcp-proxy-rest` still needs the LAN address.
+
+`consent-limit` and `provider-deactivate` run in the default `make e2e` and create a provider whose endpoints are
+on `example.com`, so the gateway must resolve that name; offline, the create fails with a resolution error.
+
+`g2g-mediator-pause` (P2) needs `E2E_MEDIATOR_ID`, the ID of a mediator record on the gateway under test whose
+trust-ping answers and that admits the DIDs the case creates: one in `explicit_deny` mode, or an `explicit_allow`
+one whose administrator adds them. The mediator must reach the gateway over https. Without it, the case is
+reported `REFUSED`.
+
+The delegation cases (`delegation-mcp`, `delegation-a2a`, both P2) also need `E2E_PUBLIC_GATEWAY_URL`: an https
+origin that reaches the same gateway with a certificate curl trusts, such as the gateway's own https listener
+when this machine trusts its certificate, or a tunnel to it. The
+consent start POST sets a `__Host-` cookie that the callback checks, which needs https, and each provider's
+`callback_url` must be https and end in the `callback_path` the create returns, which names the provider's
+generated id. Without `E2E_PUBLIC_GATEWAY_URL`, or without an `idp` entry in `E2E_LOOPBACK_TARGETS`, the
+cases are reported `REFUSED`. The cases' curl stand-in for the browser posts the start page's form with an `Origin` header and keeps a cookie jar.
 
 ### Case files
 

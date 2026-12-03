@@ -136,33 +136,39 @@ local copy.
 
 Three roles, `user`, `poweruser` and `administrator`, each include everything below them.
 By default `user` has `surfaces.view`, `gateways.view`, `trust_registries.view`, `issuers.view`,
-`authorities.view`, `integrations.view`, `notifications.view`, `metrics.view`, `logs.view` and
-`dashboard.view`; `poweruser` adds `mcp_proxies.*`, `a2a_proxies.*`, `mediators.*`, `issuers.edit`,
+`authorities.view`, `integrations.view`, `notifications.view`, `metrics.view`, `logs.view`,
+`payment_gateways.view` and `dashboard.view`; `poweruser` adds `mcp_proxies.*`, `a2a_proxies.*`, `mediators.*`, `issuers.edit`,
 `issuers.delete`, `notifications.edit`, `notifications.delete`, `surfaces.capture`, `payments.view` and
 `payments.retry`; only `administrator` has the rest: `surfaces.edit`, `surfaces.delete`, `gateways.edit`,
-`gateways.delete`, `trust_registries.edit`, `trust_registries.delete`, `authorities.edit`,
-`authorities.delete`, `integrations.edit`, `integrations.delete`, `payments.edit`, `payments.delete`,
-`policies.*`, `secrets.*`, `api_keys.*`, `certificates.*`, `credential_providers.*`, `delegation_vault.*`,
-`jwt_verification_strategies.*`, `sts_clients.*`, `access_tokens.*`, `users.*`, `settings.*`, `terms.*`,
-`tenant_ownership.manage`, `identity.issue`, `config.reload`, `audit.view` and `storage.admin`.
+`gateways.delete`, `trust_registries.edit`, `trust_registries.delete`, `payment_gateways.edit`,
+`payment_gateways.delete`, `authorities.edit`, `authorities.delete`, `integrations.edit`,
+`integrations.delete`, `payments.edit`, `payments.delete`, `policies.*`, `secrets.*`, `api_keys.*`,
+`certificates.*`, `credential_providers.*`, `delegation_vault.*`, `jwt_verification_strategies.*`,
+`sts_clients.*`, `vta_connections.*`, `key_management.*`, `access_tokens.*`, `users.*`, `settings.*`,
+`terms.*`, `tenant_ownership.manage`, `identity.issue`, `config.reload`, `audit.view` and `storage.admin`.
 The map is `rbac.json` on the appliance (the file `[config_files] rbac` in `config.toml` names), merged over
 these defaults and read once at startup; `fabric agent-gateway runtime reload` does not re-read it, so a change
 needs file access and a restart. An `[rbac]` table in `config.toml` is ignored. The example `rbac.json` is not
 these defaults: it lowers `gateways.edit`, `gateways.delete`, `trust_registries.edit`,
-`trust_registries.delete` and `payments.edit` to `poweruser`. A file that cannot be loaded leaves the
-defaults, with only a warning in the log (`Failed to load RBAC config from <path>`), and a role value other
-than the three names (`admin`, say) denies that feature to everyone.
+`trust_registries.delete` and `payments.edit` to `poweruser`. Only a missing file leaves the defaults, with a
+warning in the log. A file that cannot be read or parsed, or that gives a feature a role other than
+`administrator`, `poweruser` or `user` in lower case (`Administrator` or `admin`, say), stops boot with
+`Failed to load RBAC config: ...` naming the feature (`load_rbac_config_or_default` in
+`src/config/rbac_config.rs`).
 `fabric agent-gateway api get /v1/permissions -o json` shows what the current token may do: `true` or `false`
 for each feature name it lists (it leaves out `config.reload`, `storage.admin`, `identity.issue` and
-`certificates.edit`), after its role and scopes. Check it before you chase a 403: a role or scope refusal
-comes back as a 403 with an empty body.
+`certificates.edit`), after its role and scopes; any token may read it, whatever its scopes. Check it before
+you chase a 403: a role or scope refusal comes back as a 403 with an empty body.
 
 Sign-in is set by `auth_mode` in `config.toml`: `passkey`, the default and the example `config.toml`'s
-setting, or `saml`, which signs users in through the identity provider in `saml.json`.
-The first account registered on a new gateway is its approved primary administrator. Later passkey
-registrants are `user` with status `new`, and get 401 until an administrator approves them.
-SAML users are approved automatically, and each SSO login re-applies the
-role from the identity provider, so a role you set with fabric reverts. To
+setting; `saml`, which signs users in through the identity provider in `saml.json`; or `oidc`, which signs
+them in at the OpenID Connect provider in `oidc.json` (`src/auth/oidc/config.rs`). fabric has no command for
+either file. The first account registered on a new gateway is its approved primary administrator. Later
+passkey registrants are `user` with status `new`, and get 401 until an administrator approves them.
+SAML and OIDC users are approved automatically, and each SSO login re-applies the role that the file's
+`role_mapping` gives the identity provider's value, so a role you set with fabric reverts. A SAML sign-in
+whose values match no `role_mapping` entry is refused unless `saml.json` sets `default_role`; an OIDC one
+is refused by default. To
 approve (**confirm with the user**: access starts at once), write
 `{"status":"approved","role":"poweruser"}` to `approve.json` and run
 `fabric agent-gateway users update <user-id> --file approve.json`. Only an administrator can change a role or
@@ -173,7 +179,9 @@ status, never their own.
 Use a PAT for anything non-interactive. The secret (`agpat_...`) is shown once and only its hash is
 stored; the ID is `agat_...`. **Confirm with the user:** the token acts as
 them, within its scopes, until it expires or is revoked.
-`fabric agent-gateway tokens create --name ci-readonly --scope surfaces.view --expires-at 2027-01-01T00:00:00Z`:
+`fabric agent-gateway tokens create --name ci-readonly --scope surfaces.view --scope settings.view --expires-at 2027-01-01T00:00:00Z`
+(one scope per `--scope`; `runtime show surface-routing`, the skill's first read, needs `settings.view` and gets
+403 without it):
 table output is the secret alone on stdout (pipe it into a secret store), with `Created access token '<id>'` and a
 `note:` on stderr; `-o json` prints the whole record, `token` and `id` included. Each scope must be a key of
 the gateway's permission map; a scope your role lacks is accepted but grants nothing, because every call also
@@ -186,12 +194,19 @@ names from the roles list above:
 - **A token needs `--scope`.** Without one, `tokens create` refuses
   (`a token with no scopes would hold your whole role, ...`) unless you pass `--full-role`, and a `--file`
   body needs `scopes` the same way. A full-role token carries the owner's whole role, looked up on every
-  request: demoting the owner narrows it, disabling the owner stops it ([KI-07](known-issues.md)). Don't
+  request: demoting the owner narrows it, disabling the owner stops it. Don't
   create one for anyone or anything to use.
-- Scopes narrow the routes behind the per-route feature gate and the handlers that apply them, such as JWT
-  verification strategies. Handlers that check only the role (users, settings writes, backup and restore)
-  ignore them, and some routes check nothing beyond sign-in ([KI-07](known-issues.md)).
-  For real least privilege, create the token as a lower-role user. By default only `administrator` has
+- A token with scopes reaches only the routes its scopes cover, and gets 403 with an empty body anywhere else
+  (`access_token_request` in `src/auth_manager/middleware.rs`, the route list in
+  `src/auth_manager/route_scopes.rs`). Routes with no feature of their own take their area's: `settings.view`
+  for `GET /v1/settings` and `GET /v1/config/*`, `dashboard.view` for the dashboard statistics, `surfaces.view`
+  for `/v1/trust-check/predefined-queries`; users, settings writes, backup and restore need the scope as well
+  as the role. `/v1/token-info` and `/v1/permissions` answer every token. No scope reaches a caller's own
+  account routes (`/v1/profile`, `/v1/user-settings`, notifications), `GET /v1/terms/status`,
+  `POST /v1/terms/acceptances`,
+  `/v1/identity/did-document` or `/v1/verify/<did>`: use a session or a full-role token there. A full-role
+  token is not narrowed this way. For real least privilege, create the token as a
+  lower-role user. By default only `administrator` has
   `access_tokens.*` (`RbacConfig::default` in `src/rbac/mod.rs`), so that needs an `rbac.json` change first.
 - A PAT can create child tokens with a non-empty subset of its scopes, three levels deep; revoking a
   token revokes its descendants.
@@ -266,6 +281,15 @@ PAT=$(jq -r .token pat-view.json)
 FABRIC_TOKEN="$PAT" fabric agent-gateway surfaces create --name scope-check-probe --protocol mcp --listen-address "$(fabric agent-gateway runtime show surface-routing -o json | jq -r '.available_listen_addresses[0]')" --target-endpoint http://127.0.0.1:9/mcp
 ```
 
+Nor can it read a route no scope of it covers, such as the gateway's settings, which need `settings.view`;
+the same 403 comes back:
+
+<!-- e2e: pat-scope expect-fail -->
+```bash
+PAT=$(jq -r .token pat-view.json)
+FABRIC_TOKEN="$PAT" fabric agent-gateway api get /v1/settings -o json
+```
+
 The full-role token has no `scopes` field and passes an administrator-only read:
 
 <!-- e2e: pat-scope -->
@@ -295,7 +319,7 @@ rm -f pat-view.json pat-full.json
 - **Tenant ownership.** A resource is global or belongs to one tenant. A token bound to a tenant through its
   `--resource-pattern` sees that tenant's resources and global ones, and other callers see all. Such a token
   reads global secrets, policies, credential providers, certificates, STS clients, JWT verification strategies,
-  mediators, trust registries, issuers, trust authorities, surface templates and integrations but gets 403 when
+  mediators, trust registries, issuers, trust authorities and surface templates but gets 403 when
   it changes one, and a write to another tenant's resource gets the same 404 as a missing one. A tenant's
   resource may refer to its own tenant's and to global resources, a global one only to global ones. Before a
   move, run `fabric agent-gateway tenant-ownership impact <kind> <id> -o json` for its `tenant_id`,
@@ -306,16 +330,25 @@ rm -f pat-view.json pat-full.json
   `Resource-scoped access tokens cannot reassign tenant ownership`, and a move that would break a reference,
   or of a system-owned (`immutable`) resource, gets 409 `tenant_reassignment_blocked` with the `conflicts`.
   `api-keys` and `connection-points` follow their parent and are refused.
-- **Integrations** send notifications (`email`, `slack`, `webhook` or `stream`) on gateway events.
-  `fabric agent-gateway integrations` creates and edits them; `POST /v1/integrations/test` and
-  `/v1/integrations/<id>/trigger` have no typed command. Their `configuration` holds SMTP passwords, API keys
-  and webhook URLs in plain text, and every read returns it unmasked, to `user` by default
-  ([KI-46](known-issues.md)): never print it.
+- **Integrations** send notifications on gateway events. Each one joins an endpoint (the transport and its
+  destination: email, Slack, webhook or a stream, under `/v1/integrations/endpoints`) and an event set (the
+  events picked from `GET /v1/integrations/catalog`, under `/v1/integrations/event-sets`), with its message
+  template (`Integration` in `src/integrations/definitions/integration.rs`). `fabric agent-gateway
+  integrations` creates and edits the integration itself, whose `endpoint_id` and `event_set_id` must exist;
+  endpoints, event sets and `POST /v1/integrations/test` go through `fabric agent-gateway api`. An endpoint's
+  credentials are write-only: reads name the secrets set, never their values. Integrations belong to the
+  whole appliance, so a token with a tenant or resource pattern gets 403 on every `/v1/integrations` route.
 - **Authorities** are a record book of external DIDs (`name`, `did`, optional `description` and `context`).
   They carry no keys and decide no request. A Trust Recorder that writes records for an authority's DID also
   publishes the authority's `name` and `description` to that trust registry, and the dashboard's Trust Check
-  element offers authorities as a query's authority. Any `user` may read them by default; only `administrator`
-  may create, change or delete one.
+  element offers authorities as a query's authorities ([g2g.md](g2g.md#add-a-trust-check-and-act-on-it)). Any
+  `user` may read them by default; only `administrator` may create, change or delete one. Deleting one that a
+  Trust Check or Trust Recorder entry names gets 409 listing what uses it; `?force=true` deletes it only when
+  you may view every record that names it, and those checks then fail with `AUTHORITY_NOT_FOUND`
+  (`src/authorities/handlers.rs`).
+- **No command yet.** The agent registry, VTA connections (`vta_connections.*`), key management
+  (`key_management.*`), policy templates and the live policy-input capture view are dashboard features; reach
+  their API, if at all, through `fabric agent-gateway api`.
 
 ## Scripting safely
 
@@ -348,8 +381,7 @@ rm -f pat-view.json pat-full.json
   ([KI-41](known-issues.md)).
 - Fields you leave out of a `--file` write: `update` for `authorities`, `sts-clients` and `integrations`
   replaces the record and clears them, as do `surfaces update --file` and `policies update`, so start from
-  `get -o json`. A Governance Audit integration keeps its `audit_events`, `audit_drop_after_secs` and
-  `audit_max_attempts` when the file leaves them out. `surfaces update --file` keeps only the stored
+  `get -o json`. `surfaces update --file` keeps only the stored
   `mcp_http` (or the `authorization` inside it), `mcp_legacy_metadata_output` and `access_point.a2a` when the
   file leaves them out
   ([surfaces.md](surfaces.md));
@@ -386,7 +418,9 @@ Every fabric command uses that `/api` prefix. The gateway serves most management
 its `routes` entry of type `identity_api` (`/api` in the example `gateway.json`), but secrets, API keys,
 certificates, tokens, credential providers and the delegation vault always under `/api`. With another prefix,
 fabric reaches only those. Its other calls miss the management API and get whatever else the listener serves at
-that path, which with the example's `fallback` static route is the dashboard's `index.html` (inference).
+that path, which with the example's `fallback` static route is the dashboard's `index.html` (inference). A path
+under the management prefix that matches no route gets 404 `{"error":"Not found"}`
+(`dashboard_fallback` in `src/proxy/server.rs`).
 
 These tasks have no typed command:
 
@@ -428,6 +462,8 @@ These tasks have no typed command:
 | `TERMS_ACCEPTANCE_REQUIRED` (403), or for a PAT `Sign in to Agent Gateway as this access token's owner, accept the required Terms and Conditions, then retry.` | Terms not accepted | Accept (see Terms of Use above); a PAT's owner accepts in the dashboard |
 | `gateway returned 403 Forbidden: no additional detail from server` | The account's role is below the feature's minimum, the PAT lacks that scope, or its `resource_pattern` or required header refused the call | Check `fabric agent-gateway api get /v1/permissions -o json`; use an account with the role or a PAT with the scope, and from fabric a PAT without a pattern or required header |
 | `Insufficient permissions` (403) | A handler that checks the role itself (users, settings writes, backup and restore), or a JWT verification strategy route refusing the role or the PAT's scope | Use an account with the role, and for JWT verification strategies a PAT with the scope |
+| `gateway returned 403 Forbidden: no additional detail from server` from a PAT with scopes on a route that needs no feature for a session | No scope of the token covers that route, or the route is closed to tokens with scopes | Create the token with the area's scope, such as `settings.view` for `GET /v1/settings`, or use a session ([Personal access tokens](#personal-access-tokens)) |
+| 409 on `authorities delete` | A Trust Check or Trust Recorder entry names the authority | Remove it from those surfaces first, or delete with `?force=true` through `fabric agent-gateway api delete` |
 | `gateway returned 404 Not Found: no additional detail from server`, object exists | Resource-scoped PAT; the ID is outside its pattern | Use a PAT whose pattern covers the ID |
 | `unknown scope: <scope> (see \`fabric agent-gateway tokens scopes\`)` | Not a key of the permission map (`departments.*` included) | Take the name from the roles list |
 | `refusing to revoke '<id>'`, `refusing to rotate '<id>'` or `refusing to delete '<id>'` `without confirmation in a non-interactive session` | `tokens revoke` or `rotate`, or `api-keys revoke`, `rotate` or `delete`, without a terminal | Confirm with the user, then add `--yes` |
@@ -442,12 +478,12 @@ These tasks have no typed command:
 | `tenant selector for header '<h>' is broad` (400) | The tenant header's pattern admits more than one value | An exact value, or `[tenancy.trusted_tenant_header]` behind a proxy that strips the header |
 | `Resource-scoped access tokens cannot reassign tenant ownership` (403) | `tenant-ownership set` with a resource-scoped PAT | An administrator session, or a token without `--resource-pattern` |
 | `tenant_reassignment_blocked` (409) | The move would break a reference, or the resource is system-owned | Read `conflicts`, move or detach the other side first |
-| `gateway returned non-JSON content` | Wrong `--host`, or a route that returns HTML or binary | Check `--host`; use `curl` for binary routes |
+| `gateway returned non-JSON content` | Wrong `--host`, a management prefix other than `/api`, or a route that returns HTML or binary | Check `--host` and the `identity_api` prefix; use `curl` for binary routes |
 
 ## Known issues here
 
-In [known-issues.md](known-issues.md): [KI-07](known-issues.md), [KI-34](known-issues.md),
+In [known-issues.md](known-issues.md): [KI-34](known-issues.md),
 [KI-40](known-issues.md), [KI-41](known-issues.md),
-[KI-42](known-issues.md), [KI-46](known-issues.md).
+[KI-42](known-issues.md).
 
-Sources: [Deploy Agent Gateway appliance](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/deploy-agent-gateway-appliance-portal/), [Settings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/settings/); gateway source: `src/auth_manager/middleware.rs`, `src/access_tokens/handlers.rs`, `src/access_tokens/store.rs`, `src/rbac/mod.rs`, `src/auth_manager/resource_scope.rs`, `src/identity/router.rs`, `src/auth/cli_login.rs`, `www/default/src/pages/SecretsPage.tsx`; fabric's `src/commands.rs`, `src/config.rs`, `src/credentials.rs`, `src/client.rs`, `src/browser_login.rs`, `src/tables.rs`.
+Sources: [Deploy Agent Gateway appliance](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/get-started/deploy-agent-gateway-appliance-portal/), [Settings](https://docs.affinidi.com/products/affinidi-trust-fabric/agent-gateway/reference/configuration/settings/); gateway source: `src/auth_manager/middleware.rs`, `src/auth_manager/route_scopes.rs`, `src/access_tokens/handlers.rs`, `src/access_tokens/store.rs`, `src/rbac/mod.rs`, `src/config/rbac_config.rs`, `src/auth_manager/resource_scope.rs`, `src/identity/router.rs`, `src/auth/cli_login.rs`, `src/auth/oidc/config.rs`, `src/authorities/handlers.rs`, `src/integrations/definitions/integration.rs`, `www/default/src/pages/SecretsPage.tsx`; fabric's `src/commands.rs`, `src/config.rs`, `src/credentials.rs`, `src/client.rs`, `src/browser_login.rs`, `src/tables.rs`.

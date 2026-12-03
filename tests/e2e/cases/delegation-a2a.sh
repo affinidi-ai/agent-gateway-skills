@@ -1,11 +1,14 @@
 # priority: P2
 # The A2A half of "Recipe: per-user delegation, MCP and A2A" (skills/affinidi-agent-gateway/references/credentials.md).
-# setup() starts an A2A upstream and a test IdP on a LAN address (or loopback,
-# see E2E_LOOPBACK_TARGETS), creates a caller API key, the
-# provider and two A2A surfaces that authenticate callers with that key. The recipe binds the provider
-# to the first surface with required_for "all" and walks the consent flow. verify() checks the upstream
-# got the delegated token, then shows KI-16 on the second surface, bound with a tool filter: its
-# requests go upstream with no token at all.
+# Needs the same rig as delegation-mcp: E2E_LOOPBACK_TARGETS listing idp, for a gateway configured for
+# testing to accept that exact loopback authorization and token endpoint, and E2E_PUBLIC_GATEWAY_URL, an
+# https origin that reaches the gateway with a certificate curl trusts, because the __Host-
+# cookie the consent start POST sets works only over https.
+# setup() starts an A2A upstream and the test IdP, creates a caller API key, the provider (then its
+# callback_url from the returned callback_path) and two A2A surfaces that authenticate callers with that key.
+# The recipe binds the provider to the first surface with required_for "all" and walks the consent flow.
+# verify() checks the upstream got the delegated token, then shows KI-16 on the second surface, bound with a
+# tool filter: its requests go upstream with no token at all.
 
 a2a_surface() {
     jq -n --arg name "$1" --arg listen "$2" --arg route "$3" --arg endpoint "$A2A_URL" \
@@ -17,14 +20,19 @@ a2a_surface() {
 }
 
 setup() {
+    e2e_loopback_listed idp \
+        || e2e_refuse "E2E_LOOPBACK_TARGETS must list idp for a gateway configured for testing to accept its exact loopback endpoints"
+    case "${E2E_PUBLIC_GATEWAY_URL:-}" in
+        https://*) ;;
+        *) e2e_refuse "E2E_PUBLIC_GATEWAY_URL must be an https origin that reaches this gateway with a certificate curl trusts" ;;
+    esac
     start_target a2a A2A_URL
     start_target idp IDP_URL --lan
     fab agent-gateway runtime show surface-routing -o json > routing.json
-    local listen prefix name1 name2 caller_value slug public route
+    local listen prefix name1 name2 caller_value
     listen=$(jq -r --arg gw "$GATEWAY" \
         '[.available_listen_addresses[] | select(. == $gw)][0] // .available_listen_addresses[0]' routing.json)
     prefix=$(jq -r '.channel_path_prefix[0].prefix' routing.json)
-    route=$(jq -r .oauth_callback_route routing.json)
     CALLER_SECRET_ID=$(unique caller-key)
     caller_value="e2e-$E2E_RUN_ID-caller"
     printf '%s' "$caller_value" | fab agent-gateway secrets create --name "$CALLER_SECRET_ID" --secret-id "$CALLER_SECRET_ID" \
@@ -34,17 +42,17 @@ setup() {
         --secret-id "$PROVIDER_SLUG-client-id" --value-stdin -o json > /dev/null
     printf '%s' "e2e-$E2E_RUN_ID-client-secret" | fab agent-gateway secrets create --name "$PROVIDER_SLUG-client-secret" \
         --secret-id "$PROVIDER_SLUG-client-secret" --value-stdin -o json > /dev/null
-    public=$("$PYTHON" -c 'import os, urllib.parse as u
-p = u.urlsplit(os.environ["GATEWAY"])
-host = os.environ["LAN_HOST"] + (":%d" % p.port if p.port else "")
-print(u.urlunsplit((p.scheme, host, "", "", "")))')
-    jq -n --arg slug "$PROVIDER_SLUG" --arg a "$IDP_URL/authorize" --arg t "$IDP_URL/token" \
-        --arg cb "$public$route/$PROVIDER_SLUG" '{name: $slug, provider_id: $slug,
-        provider_type: "oauth2_authorization_code", authorization_endpoint: $a, token_endpoint: $t,
-        client_id_secret_ref: ($slug + "-client-id"), client_secret_secret_ref: ($slug + "-client-secret"),
-        default_scopes: ["read"], callback_url: $cb}' > setup-provider-doc.json
+    jq -n --arg slug "$PROVIDER_SLUG" --arg a "$IDP_URL/authorize" --arg t "$IDP_URL/token" '{name: $slug,
+        provider_id: $slug, provider_type: "oauth2_authorization_code", authorization_endpoint: $a,
+        token_endpoint: $t, client_id_secret_ref: ($slug + "-client-id"),
+        client_secret_secret_ref: ($slug + "-client-secret"), default_scopes: ["read"]}' > setup-provider-doc.json
     fab agent-gateway credential-providers create --file setup-provider-doc.json -o json > setup-provider.json
-    PROVIDER_UUID=$(jq -r .id setup-provider.json)
+    # Set before the update, so cleanup still deletes the provider when the update fails.
+    PROVIDER_UUID=$(jq -r '.id // empty' setup-provider.json)
+    jq --arg base "${E2E_PUBLIC_GATEWAY_URL%/}" '{callback_url: ($base + .callback_path)}' setup-provider.json \
+        > setup-callback-doc.json
+    fab agent-gateway credential-providers update "$PROVIDER_UUID" --file setup-callback-doc.json \
+        -o json > /dev/null
     name1=$(unique deleg-a2a)
     a2a_surface "$name1" "$listen" "$prefix/$name1" '[]' > setup-surface-doc.json
     fab agent-gateway surfaces create --file setup-surface-doc.json -o json > setup-surface.json
@@ -57,8 +65,10 @@ print(u.urlunsplit((p.scheme, host, "", "", "")))')
     SURFACE2_ID=$(jq -r .surface_id setup-surface2.json)
     CALLER_AUTH_HEADER_FILE="$E2E_CASE_DIR/caller.hdr"
     (umask 077; printf 'X-API-Key: %s\n' "$caller_value" > "$CALLER_AUTH_HEADER_FILE")
-    USER_HASH=$(printf '%s' "$CALLER_SECRET_ID" | "$PYTHON" -c 'import hashlib, sys
-print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+    # The caller identity hash of an api_key caller on a surface with no tenant.
+    USER_HASH=$("$PYTHON" -c 'import hashlib, json, sys
+doc = json.dumps(["api_key", "", None, sys.argv[1]], separators=(",", ":"))
+print(hashlib.sha256(doc.encode()).hexdigest())' "$CALLER_SECRET_ID")
     export CALLER_SECRET_ID PROVIDER_SLUG PROVIDER_UUID SURFACE_ID SURFACE2_ID CALLER_AUTH_HEADER_FILE USER_HASH
 }
 
